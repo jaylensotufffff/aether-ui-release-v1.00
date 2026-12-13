@@ -27920,4 +27920,913 @@ end
 
 end
 -- ===================== end patch 8.7 =====================
+  -- ===================== Aether patch 9.0 =====================
+do
+local P = {}
+Lib.Version = "9.0.0"
+
+-- ---------- storage (<Folder>/nine.json) ----------
+Lib.Nine = { saved = {}, nick = {}, rem = {}, quiet = nil, pr = "", pc = "" }
+do
+    local loaded, tick = false, 0
+    function Lib:LoadNine()
+        if loaded then return self.Nine end
+        loaded = true
+        if FsOk() then pcall(function()
+            local p = self.ConfigFolder .. "/nine.json"
+            if not isfile(p) then return end
+            local d = HttpService:JSONDecode(readfile(p))
+            if type(d) ~= "table" then return end
+            local N = self.Nine
+            if type(d.saved) == "table" then N.saved = d.saved end
+            if type(d.nick) == "table" then N.nick = d.nick end
+            if type(d.rem) == "table" then N.rem = d.rem end
+            if type(d.quiet) == "table" then N.quiet = d.quiet end
+            if type(d.pr) == "string" then N.pr = d.pr:sub(1, 24) end
+            if type(d.pc) == "string" and d.pc:match("^%x%x%x%x%x%x$") then N.pc = d.pc end
+        end) end
+        return self.Nine
+    end
+    function Lib:SaveNine()
+        if not FsOk() then return end
+        tick = tick + 1
+        local t = tick
+        task.delay(0.5, function()
+            if t ~= tick then return end
+            pcall(function()
+                if not isfolder(Lib.ConfigFolder) then makefolder(Lib.ConfigFolder) end
+                writefile(Lib.ConfigFolder .. "/nine.json", HttpService:JSONEncode(Lib.Nine))
+            end)
+        end)
+    end
+end
+
+local function Dur(s)
+    local n, u = tostring(s):match("^(%d+)([smhd])$")
+    if not n then return nil end
+    return tonumber(n) * ({ s = 1, m = 60, h = 3600, d = 86400 })[u]
+end
+
+local function IsMod(ch, uid)
+    if not ch then return false end
+    if tonumber(ch.creator or ch.owner) == uid then return true end
+    for _, m in ipairs(ch.mods or {}) do if tonumber(m) == uid then return true end end
+    return false
+end
+local function IsOwner(ch, uid) return ch ~= nil and tonumber(ch.creator or ch.owner) == uid end
+
+-- ---------- generic list window ----------
+local function ListModal(title, rows, empty)
+    local Z, W, HH = 140, 360, 420
+    local dim = New("TextButton", { Text = "", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.45, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = Z, Parent = Lib.Overlay })
+    local card = Sink(New("Frame", { Size = UDim2.fromOffset(W, HH), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), ZIndex = Z + 1,
+        Theme = { BackgroundColor3 = "Bg" }, Parent = dim }))
+    Corner(card, 10) Stroke(card)
+    local vp = Lib.Overlay.AbsoluteSize
+    New("UIScale", { Scale = (vp.X > 0 and vp.Y > 0) and math.min(1, vp.X / (W + 20), vp.Y / (HH + 20)) or 1, Parent = card })
+    local function Close() if dim.Parent then dim:Destroy() end end
+    dim.Activated:Connect(Close)
+    New("TextLabel", { Text = title, Font = Lib.FontBold, TextSize = 14, Size = UDim2.new(1, -80, 0, 30), Position = UDim2.fromOffset(12, 0), TextXAlignment = LEFT, ZIndex = Z + 2, Parent = card })
+    local cb = New("TextButton", { Text = "Close", TextSize = 12, Size = UDim2.fromOffset(52, 22), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 4),
+        BackgroundTransparency = 0, ZIndex = Z + 2, Theme = { BackgroundColor3 = "Field", TextColor3 = "Text" }, Parent = card })
+    Corner(cb, 5)
+    cb.Activated:Connect(Close)
+    local sc = New("ScrollingFrame", { Size = UDim2.new(1, -16, 1, -42), Position = UDim2.fromOffset(8, 34), AutomaticCanvasSize = Y, ScrollBarThickness = 2, ZIndex = Z + 2, Parent = card })
+    List(sc, 4)
+    if #rows == 0 then
+        New("TextLabel", { Text = empty or "Nothing here.", TextSize = 12, TextWrapped = true, Size = UDim2.new(1, 0, 0, 44), ZIndex = Z + 3, Theme = { TextColor3 = "Dim" }, Parent = sc })
+    end
+    for i, r in ipairs(rows) do
+        local b = New("TextButton", { Text = "", Size = UDim2.new(1, 0, 0, 50), LayoutOrder = i, BackgroundTransparency = 0, ZIndex = Z + 3, Theme = { BackgroundColor3 = "Field" }, Parent = sc })
+        Corner(b, 6)
+        local res = r.btn and 70 or 16
+        New("TextLabel", { Text = r.t, Font = Lib.FontBold, TextSize = 12, Size = UDim2.new(1, -res, 0, 16), Position = UDim2.fromOffset(10, 6), TextXAlignment = LEFT, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = Z + 4, Parent = b })
+        New("TextLabel", { Text = r.s or "", TextSize = 12, Size = UDim2.new(1, -res, 0, 16), Position = UDim2.fromOffset(10, 25), TextXAlignment = LEFT, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = Z + 4, Theme = { TextColor3 = "SubText" }, Parent = b })
+        if r.btn then
+            local x = New("TextButton", { Text = r.btn, TextSize = 11, Size = UDim2.fromOffset(54, 24), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0),
+                BackgroundTransparency = 0, ZIndex = Z + 5, Theme = { BackgroundColor3 = "FieldHover", TextColor3 = "Bad" }, Parent = b })
+            Corner(x, 4)
+            x.Activated:Connect(function() Close() Safe(r.btnAct) end)
+        end
+        b.Activated:Connect(function() Close() Safe(r.act) end)
+    end
+end
+
+local function GoTo(chat, room, id)
+    local idx = chat:_RoomIndex(room)
+    if not idx then Lib:Notify({ Text = "That chat isn't open anymore.", Type = "warn" }) return end
+    chat:SetChannel(idx)
+    if id then task.delay(1.2, function() pcall(function() chat.Stick = false chat:_JumpTo(id) end) end) end
+end
+
+local function Post(chat, path, tbl, ch, okText)
+    task.spawn(function()
+        local d = Decode(chat:_Do(path, nil, "POST", HttpService:JSONEncode(tbl), ch and ch.room))
+        if d and d.ok then
+            if okText then Lib:Notify({ Title = "Group chat", Text = okText, Type = "success", Duration = 3 }) end
+            pcall(chat._PollOnce, chat)
+        else
+            Lib:Notify({ Title = "Group chat", Text = (d and d.error) or "Couldn't do that. Is your worker updated?", Type = "error", Duration = 5 })
+        end
+    end)
+end
+
+-- ---------- saved messages ----------
+local function SKey(room, id) return tostring(room) .. ":" .. tostring(id) end
+function Chat:SaveMsg(msg)
+    local N = Lib:LoadNine()
+    local ch = self.Channels[self.ChIndex]
+    local k = SKey(self.Room, msg.id)
+    if N.saved[k] then N.saved[k] = nil
+    else N.saved[k] = { room = self.Room, id = msg.id, name = tostring(msg.display or msg.name or "?"), text = tostring(msg.text or ""):sub(1, 300),
+        where = ch and tostring(ch.name) or "", ts = os.time() } end
+    Lib:SaveNine()
+    Lib:Notify({ Title = "Saved", Text = N.saved[k] and "Message saved." or "Removed from saved.", Type = "success", Duration = 2 })
+end
+
+function Chat:ShowSaved()
+    local N = Lib:LoadNine()
+    local list = {}
+    for k, v in pairs(N.saved) do list[#list + 1] = { k = k, v = v } end
+    table.sort(list, function(a, b) return (a.v.ts or 0) > (b.v.ts or 0) end)
+    local rows = {}
+    for _, e in ipairs(list) do
+        local v = e.v
+        rows[#rows + 1] = { t = v.name .. "  ·  " .. v.where, s = v.text, btn = "Remove",
+            act = function() GoTo(self, v.room, v.id) end,
+            btnAct = function() N.saved[e.k] = nil Lib:SaveNine() end }
+    end
+    ListModal("Saved messages · " .. #rows, rows, "Nothing saved yet. Right-click a message and choose Save Message.")
+end
+
+-- ---------- search all chats ----------
+function Chat:SearchAll(term)
+    term = Trim(term or "")
+    if #term < 2 then Lib:Notify({ Text = "Type at least 2 characters.", Type = "warn" }) return end
+    task.spawn(function()
+        local d = Decode(self:_Do("/searchall", { q = term }))
+        if not (d and d.ok) then Lib:Notify({ Title = "Search", Text = (d and d.error) or "Search failed. Is your worker updated?", Type = "error" }) return end
+        local rows = {}
+        for _, r in ipairs(d.results or {}) do
+            rows[#rows + 1] = { t = tostring(r.label) .. "  ·  " .. tostring(r.name), s = tostring(r.text), act = function() GoTo(self, r.room, r.id) end }
+        end
+        ListModal("Results for \"" .. Short(term, 24) .. "\"", rows, "No messages match.")
+    end)
+end
+
+function Chat:AskSearchAll()
+    Lib:Prompt({ Title = "Search all chats", Text = "Searches channels, DMs and groups you are in.", Placeholder = "word or phrase", Confirm = "Search" }, function(t) self:SearchAll(t) end)
+end
+
+-- ---------- invite links ----------
+function Chat:JoinCode(code)
+    code = Trim(code or "")
+    if code == "" then return end
+    task.spawn(function()
+        local d = Decode(self:_Do("/group/join", nil, "POST", HttpService:JSONEncode({ code = code })))
+        if d and d.ok then
+            Lib:Notify({ Title = "Group chat", Text = (d.already and "You're already in «" or "Joined «") .. tostring(d.name) .. "».", Type = "success", Duration = 3 })
+            pcall(self._PollOnce, self)
+            task.delay(1.2, function() local i = self:_RoomIndex("grp:" .. tostring(d.id)) if i then self:SetChannel(i) end end)
+        else
+            Lib:Notify({ Title = "Group chat", Text = (d and d.error) or "Couldn't join.", Type = "error", Duration = 5 })
+        end
+    end)
+end
+
+function Chat:AskJoinCode()
+    Lib:Prompt({ Title = "Join with invite", Text = "Paste an invite code (aether:XXXXXXXX).", Placeholder = "aether:ABCD1234", Confirm = "Join" }, function(t) self:JoinCode(t) end)
+end
+
+function Chat:InviteLinkMenu(ch, anchor)
+    local function Mk(h, u, label)
+        return { Text = label, Callback = function()
+            task.spawn(function()
+                local d = Decode(self:_Do("/group/invlink", nil, "POST", HttpService:JSONEncode({ id = ch.gid, hours = h, uses = u })))
+                if d and d.ok then
+                    Copy(tostring(d.code), "Invite " .. tostring(d.code))
+                    Lib:Notify({ Title = "Invite link", Text = tostring(d.code) .. " copied. Paste it in any chat.", Type = "success", Duration = 5 })
+                else
+                    Lib:Notify({ Title = "Invite link", Text = (d and d.error) or "Couldn't create it.", Type = "error" })
+                end
+            end)
+        end }
+    end
+    self:Menu({ { Header = true, Text = "INVITE LINK" }, Mk(1, 1, "1 hour · 1 use"), Mk(24, 0, "24 hours · unlimited"), Mk(168, 10, "7 days · 10 uses"), Mk(168, 0, "7 days · unlimited") }, anchor)
+end
+
+-- ---------- moderation ----------
+function Chat:ModMenu(ch, anchor)
+    local items = { { Header = true, Text = "SLOWMODE" } }
+    for _, s in ipairs({ { 0, "Off" }, { 5, "5 seconds" }, { 15, "15 seconds" }, { 60, "1 minute" } }) do
+        items[#items + 1] = { Text = ((ch.slow or 0) == s[1] and "• " or "   ") .. "Slowmode: " .. s[2], Callback = function()
+            ch.slow = s[1]
+            Post(self, "/group/slow", { id = ch.gid, secs = s[1] }, ch, "Slowmode updated.")
+        end }
+    end
+    if IsOwner(ch, LocalPlayer.UserId) then
+        items[#items + 1] = { Header = true, Text = "MODERATORS (tap to toggle)" }
+        for _, m in ipairs(ch.members or {}) do
+            local id = tonumber(type(m) == "table" and (m.uid or m.id) or m)
+            if id and id ~= LocalPlayer.UserId then
+                local on = IsMod(ch, id)
+                items[#items + 1] = { Text = (on and "✓ " or "   ") .. Short(self:_NameOf(id), 20), Callback = function()
+                    Post(self, "/group/mod", { id = ch.gid, uid = id, on = not on }, ch, on and "Moderator removed." or "Moderator added.")
+                end }
+            end
+        end
+    end
+    self:Menu(items, anchor)
+end
+
+-- ---------- hooks: menus ----------
+P.PopMenu = Chat._PopMenu
+function Chat:_PopMenu(spec, anchor)
+    if anchor ~= nil and anchor == self.ChBtn and spec.Name ~= "Notifications" and spec.Sections and spec.Sections[2] then
+        local S, cur = spec.Sections[2], self.Channels[self.ChIndex]
+        table.insert(S, { Text = "Saved Messages", Icon = "bookmark", Cb = function() self:ShowSaved() end })
+        table.insert(S, { Text = "Search All Chats", Icon = "search", Cb = function() self:AskSearchAll() end })
+        table.insert(S, { Text = "Mark All as Read", Icon = "check", Cb = function() self:MarkAllRead() end })
+        table.insert(S, { Text = "Join Group With Code...", Icon = "link", Cb = function() self:AskJoinCode() end })
+        if cur and cur.kind == "grp" then
+            table.insert(S, { Text = "Create Invite Link", Icon = "link-2", Cb = function() self:InviteLinkMenu(cur, self.ChBtn) end })
+            if IsMod(cur, LocalPlayer.UserId) then
+                table.insert(S, { Text = "Moderation...", Icon = "shield", Cb = function() self:ModMenu(cur, self.ChBtn) end })
+            end
+        end
+    end
+    return P.PopMenu(self, spec, anchor)
+end
+
+function Chat:MarkAllRead()
+    local S = Lib:LoadChatState()
+    for _, ch in ipairs(self.Channels) do
+        ch.unread = 0
+        if ch.lastId then S.reads[ch.room] = ch.lastId end
+    end
+    Lib:SaveChatState()
+    self:_RefreshChannel()
+    Lib:Notify({ Title = "Chat", Text = "Everything marked as read.", Type = "success", Duration = 2 })
+end
+
+P.MenuItems = Chat._MenuItems
+function Chat:_MenuItems(msg)
+    local groups = P.MenuItems(self, msg)
+    pcall(function()
+        if type(msg) ~= "table" or not msg.id then return end
+        local N = Lib:LoadNine()
+        local mine = tostring(msg.uid) == tostring(LocalPlayer.UserId)
+        table.insert(groups[1], { Text = N.saved[SKey(self.Room, msg.id)] and "Unsave Message" or "Save Message", Icon = "bookmark", Cb = function() self:SaveMsg(msg) end })
+        local code = tostring(msg.text or ""):match("aether:[0-9A-Za-z]+")
+        if code and #code == 15 then
+            table.insert(groups[1], { Text = "Join Group (invite)", Icon = "link", Cb = function() self:JoinCode(code) end })
+        end
+        local ch = self.Channels[self.ChIndex]
+        if not mine and ch and ch.kind == "grp" and IsMod(ch, LocalPlayer.UserId) and not IsOwner(ch, tonumber(msg.uid)) then
+            table.insert(groups[3], { Text = "Delete Message (mod)", Icon = "trash-2", Danger = true, Cb = function() self:DeleteMessage(msg) end })
+        end
+        if not mine and msg.uid then
+            table.insert(groups[4], { Text = "Set Nickname", Icon = "pencil", Cb = function() self:AskNick(msg.uid, tostring(msg.display or msg.name or "")) end })
+        end
+    end)
+    return groups
+end
+
+function Chat:AskNick(uid, cur)
+    local N = Lib:LoadNine()
+    Lib:Prompt({ Title = "Nickname", Text = "Only you see this. Empty removes it. Applies to new messages.", Default = N.nick[tostring(uid)] or "", Placeholder = cur, Confirm = "Save" }, function(t)
+        t = Trim(t):sub(1, 24)
+        N.nick[tostring(uid)] = (t ~= "") and t or nil
+        Lib:SaveNine()
+    end)
+end
+
+-- user menu extras (mod actions, nickname) via a one-shot hook on Menu
+P.Menu = Chat.Menu
+function Chat:Menu(items, anchor)
+    local f = self._umExtra
+    self._umExtra = nil
+    if f then pcall(f, items) end
+    return P.Menu(self, items, anchor)
+end
+
+P.UserMenu = Chat.UserMenu
+function Chat:UserMenu(user, anchor)
+    local me = LocalPlayer.UserId
+    local uid = tonumber(user.uid)
+    local ch = self.Channels[self.ChIndex]
+    self._umExtra = function(items)
+        if not uid or uid == me then return end
+        items[#items + 1] = { Text = "Set nickname", Callback = function() self:AskNick(uid, tostring(user.display or user.name or "")) end }
+        if ch and ch.kind == "grp" and IsMod(ch, me) and not IsOwner(ch, uid) then
+            items[#items + 1] = { Header = true, Text = "MODERATION" }
+            for _, o in ipairs({ { 10, "Timeout 10 min" }, { 60, "Timeout 1 hour" }, { 0, "Remove timeout" } }) do
+                items[#items + 1] = { Text = o[2], Callback = function() Post(self, "/group/timeout", { id = ch.gid, uid = uid, mins = o[1] }, ch, o[2] .. " applied.") end }
+            end
+            if IsOwner(ch, me) then
+                local on = IsMod(ch, uid)
+                items[#items + 1] = { Text = on and "Remove moderator" or "Make moderator", Callback = function()
+                    Post(self, "/group/mod", { id = ch.gid, uid = uid, on = not on }, ch, on and "Moderator removed." or "Moderator added.")
+                end }
+            end
+        end
+    end
+    return P.UserMenu(self, user, anchor)
+end
+
+-- ---------- group data (mods / slowmode) ----------
+P.SyncRooms = Chat._SyncRooms
+function Chat:_SyncRooms(dms, groups)
+    P.SyncRooms(self, dms, groups)
+    for _, g in ipairs(type(groups) == "table" and groups or {}) do
+        local ch = g.id and self:_FindRoom("grp:" .. tostring(g.id))
+        if ch then ch.mods, ch.slow = g.mods or {}, tonumber(g.slow) or 0 end
+    end
+end
+
+-- ---------- request hook: profile extras + group seen-by ----------
+P.Do = Chat._Do
+function Chat:_Do(path, query, method, body, room)
+    query = query or {}
+    local N = Lib:LoadNine()
+    if N.pr ~= "" then query.pr = N.pr end
+    if N.pc ~= "" then query.pc = N.pc end
+    local grpPoll = path == "/poll" and room == nil and type(self.Room) == "string" and self.Room:sub(1, 4) == "grp:" and query.peek == nil
+    if grpPoll then
+        local pr = Lib:LoadChatPrefs()
+        local shown = self.PanelObj and self.PanelObj._shown and Lib.Visible and self.Frame and self.Frame.Visible
+        query.rr = pr.ReadReceipts and "1" or "0"
+        query.seen = (pr.ReadReceipts and shown and not self.Blocked) and "1" or "0"
+    end
+    local at = self.Room
+    local res = P.Do(self, path, query, method, body, room)
+    if grpPoll and res and res.StatusCode == 200 then
+        local d = Decode(res)
+        if d and at == self.Room then
+            self.SeenBy = type(d.seenby) == "table" and d.seenby or {}
+            pcall(self._PlaceSeenBy, self)
+        end
+    end
+    return res
+end
+
+function Chat:_PlaceSeenBy()
+    if self._seenRow then pcall(function() self._seenRow:Destroy() end) self._seenRow = nil end
+    if type(self.Room) ~= "string" or self.Room:sub(1, 4) ~= "grp:" then return end
+    for i = #self.Items, 1, -1 do
+        local it = self.Items[i]
+        local m = it.Parent and self.Meta[it]
+        if m and m.msg and m.msg.id then
+            local seen = {}
+            for _, s in ipairs(self.SeenBy or {}) do
+                if tonumber(s.id) and s.id >= m.msg.id and tonumber(s.uid) ~= tonumber(m.msg.uid) then seen[#seen + 1] = tonumber(s.uid) end
+            end
+            local col = it:FindFirstChild("Col")
+            if not col or #seen == 0 then return end
+            local row = New("Frame", { Name = "SeenBy", Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 600, BackgroundTransparency = 1, Parent = col })
+            List(row, 2, Enum.FillDirection.Horizontal, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+            for k = 1, math.min(#seen, 6) do
+                local a = New("ImageLabel", { Size = UDim2.fromOffset(14, 14), LayoutOrder = k, BackgroundTransparency = 0, ScaleType = Enum.ScaleType.Crop, Theme = { BackgroundColor3 = "Field" }, Parent = row })
+                Corner(a, 7)
+                GetAvatar(seen[k], function(u) if a.Parent then a.Image = u end end)
+            end
+            if #seen > 6 then New("TextLabel", { Text = "+" .. (#seen - 6), TextSize = 10, AutomaticSize = X, Size = UDim2.fromOffset(0, 14), LayoutOrder = 9, Theme = { TextColor3 = "Dim" }, Parent = row }) end
+            self._seenRow = row
+            return
+        end
+    end
+end
+
+-- ---------- messages: nicknames, mod badge, edit history, mentions ----------
+P.AddMessage = Chat.AddMessage
+function Chat:AddMessage(msg)
+    if type(msg) == "table" and msg.uid and (msg.type == nil or msg.type == "msg") then
+        local nick = Lib:LoadNine().nick[tostring(msg.uid)]
+        if nick and tostring(msg.uid) ~= tostring(LocalPlayer.UserId) then msg.display = nick end
+    end
+    local last = self.Items[#self.Items]
+    local res = P.AddMessage(self, msg)
+    local item = self.Items[#self.Items]
+    local meta = item and item ~= last and self.Meta[item]
+    if meta and meta.msg == msg then
+        pcall(function()
+            local ch = self.Channels[self.ChIndex]
+            if ch and ch.kind == "grp" and IsMod(ch, tonumber(msg.uid) or 0) and not IsOwner(ch, tonumber(msg.uid)) then
+                local col = item:FindFirstChild("Col")
+                local head = col and col:FindFirstChildOfClass("TextLabel")
+                if head and head.RichText and not head.Text:find("MOD", 1, true) then
+                    local badge = "<font color='#" .. ToHex(Lib.Theme.Good) .. "' size='10'><b>MOD</b></font>"
+                    local t, n = head.Text:gsub("</b>", "</b>  " .. badge, 1)
+                    head.Text = n > 0 and t or (head.Text .. "  " .. badge)
+                end
+            end
+            self:_HistTip(meta)
+        end)
+    end
+    if self.SeenBy then pcall(self._PlaceSeenBy, self) end
+    return res
+end
+
+function Chat:_HistTip(meta)
+    if meta.histTip or type(meta.msg.hist) ~= "table" or #meta.msg.hist == 0 then return end
+    meta.histTip = true
+    Lib:AddTooltip(meta.body, function()
+        local h = meta.msg.hist or {}
+        local t = "Edited. Before: " .. Short(tostring(h[#h]), 120)
+        if #h > 1 then t = t .. "  (+" .. (#h - 1) .. " older)" end
+        return t
+    end)
+end
+
+P.ApplyEdit = Chat._ApplyEdit
+function Chat:_ApplyEdit(ev)
+    P.ApplyEdit(self, ev)
+    local item = self.ByLid[ev.target]
+    local meta = item and self.Meta[item]
+    if meta and type(ev.hist) == "table" then
+        meta.msg.hist = ev.hist
+        pcall(self._HistTip, self, meta)
+    end
+end
+
+-- @everyone / @here in groups count as a mention
+P.Pings = Chat._Pings
+function Chat:_Pings(msg)
+    if P.Pings(self, msg) then return true end
+    if tostring(msg.uid) == tostring(LocalPlayer.UserId) then return false end
+    local ch = self.Channels[self.ChIndex]
+    if ch and ch.kind == "grp" then
+        local t = tostring(msg.text or ""):lower()
+        if t:find("@everyone", 1, true) or t:find("@here", 1, true) then return true end
+    end
+    return false
+end
+
+-- ---------- slash commands ----------
+local Cmd = {}
+Cmd.remind = function(c, a)
+    local d, text = a:match("^(%S+)%s+(.+)$")
+    local secs = d and Dur(d)
+    if not secs or secs < 5 or secs > 604800 then c:System("Usage: /remind 10m take the pizza out   (s, m, h, d; up to 7 days)") return end
+    local N = Lib:LoadNine()
+    if #N.rem >= 20 then c:System("Too many pending reminders.") return end
+    N.rem[#N.rem + 1] = { at = os.time() + secs, text = text:sub(1, 200) }
+    Lib:SaveNine()
+    c:System("I'll remind you in " .. d .. " (only while the script is running).")
+end
+Cmd.schedule = function(c, a)
+    local d, text = a:match("^(%S+)%s+(.+)$")
+    local secs = d and Dur(d)
+    if not secs or secs < 5 or secs > 604800 then c:System("Usage: /schedule 30m message   (sent to this chat, only while the script is running)") return end
+    local N = Lib:LoadNine()
+    if #N.rem >= 20 then c:System("Too many pending reminders.") return end
+    N.rem[#N.rem + 1] = { at = os.time() + secs, text = text:sub(1, 500), send = true, room = c.Room }
+    Lib:SaveNine()
+    c:System("Scheduled. It sends in " .. d .. " if the script is still running.")
+end
+Cmd.saved = function(c) c:ShowSaved() end
+Cmd.searchall = function(c, a) if a ~= "" then c:SearchAll(a) else c:AskSearchAll() end end
+Cmd.joincode = function(c, a) if a ~= "" then c:JoinCode(a) else c:AskJoinCode() end end
+Cmd.invitelink = function(c)
+    local ch = c.Channels[c.ChIndex]
+    if ch and ch.kind == "grp" then c:InviteLinkMenu(ch, c.ChBtn) else c:System("Open a group chat first.") end
+end
+Cmd.markread = function(c) c:MarkAllRead() end
+Cmd.pronouns = function(c, a)
+    local N = Lib:LoadNine()
+    N.pr = Trim(a):gsub("[%c|]", ""):sub(1, 24)
+    Lib:SaveNine()
+    c:System(N.pr == "" and "Pronouns cleared." or ("Pronouns set to " .. N.pr .. "."))
+end
+Cmd.color = function(c, a)
+    local N = Lib:LoadNine()
+    local h = Trim(a):gsub("^#", "")
+    if h == "" or h:lower() == "off" then N.pc = "" c:System("Profile color cleared.")
+    elseif h:match("^%x%x%x%x%x%x$") then N.pc = h:lower() c:System("Profile color set.")
+    else c:System("Usage: /color #8B5CF6  (or /color off)") return end
+    Lib:SaveNine()
+end
+Cmd.nickname = function(c, a)
+    c:ResolveUser(a:match("^(%S+)") or "", function(u)
+        if not u then Lib:Notify({ Text = "Couldn't find that user.", Type = "error" }) return end
+        c:AskNick(u.uid, u.display or u.name)
+    end)
+end
+Cmd.quiet = function(c, a)
+    local N = Lib:LoadNine()
+    local s, e = a:match("^(%d+)%s+(%d+)$")
+    if s and tonumber(s) < 24 and tonumber(e) < 24 then
+        N.quiet = { s = tonumber(s), e = tonumber(e) }
+        c:System("Quiet hours " .. s .. ":00 to " .. e .. ":00 (Do Not Disturb turns on by itself).")
+    else
+        N.quiet = nil
+        c:System("Quiet hours off. Usage: /quiet 22 7")
+    end
+    Lib:SaveNine()
+end
+
+P.Send = Chat.Send
+function Chat:Send(text)
+    local t = Trim(text or "")
+    local name, args = t:match("^/(%a+)%s*(.-)$")
+    local fn = name and Cmd[name:lower()]
+    if fn then
+        local ok, err = pcall(fn, self, args)
+        if not ok then self:System("That command failed.") end
+        return
+    end
+    return P.Send(self, text)
+end
+
+-- ---------- profile card: pronouns + badges ----------
+P.ShowProfile = Chat.ShowProfile
+function Chat:ShowProfile(u)
+    local before = {}
+    for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
+    P.ShowProfile(self, u)
+    pcall(function()
+        local uid = tonumber(u.uid)
+        if not uid then return end
+        local dim
+        for _, c in ipairs(Lib.Overlay:GetChildren()) do if not before[c] and c:IsA("TextButton") then dim = c end end
+        local card = dim and dim:FindFirstChildWhichIsA("Frame")
+        if not card then return end
+        for _, c in ipairs(card:GetChildren()) do
+            if c:IsA("GuiObject") and c.LayoutOrder >= 2 then c.LayoutOrder = c.LayoutOrder + 1 end
+        end
+        local row = New("Frame", { Name = "ExtraRow", Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 2, BackgroundTransparency = 1, ZIndex = 102, Parent = card })
+        local lab = New("TextLabel", { RichText = true, Text = "", TextSize = 12, Size = UDim2.new(1, 0, 1, 0), TextXAlignment = LEFT, ZIndex = 103, Theme = { TextColor3 = "SubText" }, Parent = row })
+        task.spawn(function()
+            local d = Decode(self:_Do("/profile", { target = uid }))
+            local us = d and d.ok and d.user
+            if not (us and row.Parent) then return end
+            local parts = {}
+            if type(us.pr) == "string" and us.pr ~= "" then parts[#parts + 1] = RichEsc(us.pr) end
+            for _, b in ipairs(type(us.badges) == "table" and us.badges or {}) do parts[#parts + 1] = "<b>" .. RichEsc(tostring(b)) .. "</b>" end
+            if #parts == 0 then return end
+            local col = (type(us.pc) == "string" and us.pc:match("^%x%x%x%x%x%x$")) or ToHex(Lib.Theme.Accent)
+            lab.Text = "<font color='#" .. col .. "'>" .. table.concat(parts, "  ·  ") .. "</font>"
+            row.Size = UDim2.new(1, 0, 0, 18)
+        end)
+    end)
+end
+
+-- ---------- member list hover info ----------
+P.MemberRow = Chat._MemberRow
+function Chat:_MemberRow(parent, e, order)
+    local before = {}
+    for _, c in ipairs(parent:GetChildren()) do before[c] = true end
+    P.MemberRow(self, parent, e, order)
+    pcall(function()
+        for _, c in ipairs(parent:GetChildren()) do
+            if not before[c] and c.Name == "MemRow" then
+                local info = e.display .. "  @" .. tostring(e.name) .. (e.online and "  ·  online" or "  ·  offline")
+                if e.text and e.text ~= "" then info = info .. "  ·  " .. e.text end
+                Lib:AddTooltip(c, info)
+            end
+        end
+    end)
+end
+
+-- ---------- background loop: reminders, scheduled sends, quiet hours ----------
+function Chat:_InitNine()
+    if self._nine then return end
+    self._nine = true
+    local autoDnd, prev = false, "online"
+    task.spawn(function()
+        while not Lib.Unloaded and self.Frame and self.Frame.Parent do
+            task.wait(3)
+            pcall(function()
+                local N = Lib:LoadNine()
+                local now, changed = os.time(), false
+                for i = #N.rem, 1, -1 do
+                    local r = N.rem[i]
+                    if now >= (tonumber(r.at) or 0) then
+                        table.remove(N.rem, i)
+                        changed = true
+                        if r.send then
+                            if self.Alive and now - r.at < 86400 then
+                                local d = Decode(self:_Do("/send", nil, "POST", HttpService:JSONEncode({ text = r.text }), r.room))
+                                Lib:Notify({ Title = "Scheduled", Text = (d and d.ok) and "Your scheduled message was sent." or ((d and d.error) or "Scheduled message failed."),
+                                    Type = (d and d.ok) and "success" or "error", Duration = 4 })
+                            end
+                        else
+                            Lib:Notify({ Title = "Reminder", Text = tostring(r.text), Type = "info", Duration = 10 })
+                        end
+                    end
+                end
+                if changed then Lib:SaveNine() end
+                local q = N.quiet
+                if q then
+                    local h = tonumber(os.date("%H"))
+                    local inside
+                    if q.s == q.e then inside = false
+                    elseif q.s < q.e then inside = h >= q.s and h < q.e
+                    else inside = h >= q.s or h < q.e end
+                    local mode = Lib:LoadStatus().mode
+                    if inside and not autoDnd and mode ~= "dnd" then
+                        autoDnd, prev = true, mode
+                        Lib:SetStatusMode("dnd")
+                    elseif not inside and autoDnd then
+                        autoDnd = false
+                        Lib:SetStatusMode(prev)
+                    end
+                elseif autoDnd then
+                    autoDnd = false
+                    Lib:SetStatusMode(prev)
+                end
+            end)
+        end
+    end)
+end
+
+P.CreateChat = Lib.CreateChat
+function Lib:CreateChat(cfg)
+    local chat = P.CreateChat(self, cfg)
+    if chat and not chat._p90 then
+        chat._p90 = true
+        Lib:LoadNine()
+        pcall(function() chat:_InitNine() end)
+    end
+    return chat
+end
+
+end
+-- ===================== end patch 9.0 =====================
+  -- ===================== Aether patch 9.1 (animated profile art / backgrounds fix) =====================
+do
+Lib.Version = "9.1.0"
+local NAMES = { pfp = "profile picture", banner = "banner", ui = "menu background", chat = "chat background" }
+local All = {}
+
+local function H32(s)
+    local h = 5381
+    for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
+    return string.format("%08x", h)
+end
+local function HasAssets() return FsOk() and ((getcustomasset or getsynasset) ~= nil) end
+local function HostOf(u) local h = tostring(u):match("^https://([^/%?#:]+)") return h and h:lower() or nil end
+local function IsGiphy(u)
+    local h = HostOf(u)
+    return h ~= nil and (h == "giphy.com" or h:sub(-10) == ".giphy.com")
+end
+local function GifFor(e)
+    local v = tostring(e.v or "")
+    if IsGiphy(v) and v:lower():find("%.mp4$") then return (v:gsub("%.mp4$", ".gif")) end
+    local t = tostring(e.thumb or "")
+    if t:match("^https://") and t:lower():find("%.gif$") and not t:lower():find("_s%.gif$") and #t <= 400 then return t end
+    return nil
+end
+
+-- ---------- spritesheet builder (shares the sp_ cache with chat GIF cards) ----------
+local Q, busy, pend = {}, false, {}
+local function Pump()
+    if busy then return end
+    busy = true
+    task.spawn(function()
+        while #Q > 0 and not Lib.Unloaded do
+            pcall(table.remove(Q, 1))
+            task.wait(1)
+        end
+        busy = false
+    end)
+end
+
+local function Build(gif, cb)
+    if pend[gif] then table.insert(pend[gif], cb) return end
+    pend[gif] = { cb }
+    local function Done(meta, err)
+        local w = pend[gif]
+        pend[gif] = nil
+        for _, f in ipairs(w or {}) do Safe(f, meta, err) end
+    end
+    Q[#Q + 1] = function()
+        local chat = Lib.ChatObj
+        pcall(function() CachePath("x", "image/png") end)
+        local base = Lib.ConfigFolder .. "/cache/sp_" .. H32(gif)
+        local png, js = base .. ".png", base .. ".json"
+        local ok1, e1 = pcall(isfile, png)
+        local ok2, e2 = pcall(isfile, js)
+        if ok1 and e1 and ok2 and e2 then
+            local okr, d = pcall(function() return HttpService:JSONDecode(readfile(js)) end)
+            if okr and type(d) == "table" and d.n and d.cw and d.ch and d.cols and type(d.delays) == "table" then
+                d.path = png
+                Done(d)
+                return
+            end
+        end
+        if not (chat and chat.Request and chat.Config and chat.Config.Url and not chat.Blocked) then Done(nil, "chat isn't connected") return end
+        local id, err
+        for attempt = 1, 3 do
+            local d = Decode(chat:_Do("/upload", nil, "POST", HttpService:JSONEncode({ url = gif })))
+            if d and d.ok and d.id then
+                if d.mime ~= "image/gif" then err = "not a GIF" break end
+                id = d.id
+                break
+            end
+            err = (d and d.error) or "upload failed"
+            if tostring(err):find("Too many") and attempt < 3 then task.wait(14) else break end
+        end
+        if not id then Done(nil, Short(tostring(err), 70)) return end
+        local m = Decode(chat:_Do("/gifmeta", { id = id }))
+        if not (m and m.ok and m.n and m.cw and m.ch and m.cols and type(m.delays) == "table") then
+            Done(nil, Short(tostring((m and m.error) or "couldn't read the GIF"), 70))
+            return
+        end
+        local res = chat:_Do("/gifsheet", { id = id })
+        local body = res and res.StatusCode == 200 and res.Body
+        if not (type(body) == "string" and #body > 64 and body:sub(2, 4) == "PNG") then Done(nil, "couldn't build the sheet") return end
+        if not pcall(writefile, png, body) then Done(nil, "couldn't save the sheet") return end
+        local meta = { n = m.n, cw = m.cw, ch = m.ch, cols = m.cols, rows = m.rows, delays = m.delays }
+        pcall(writefile, js, HttpService:JSONEncode(meta))
+        meta.path = png
+        Done(meta)
+    end
+    Pump()
+end
+
+local function MetaFor(gif)
+    local js = Lib.ConfigFolder .. "/cache/sp_" .. H32(gif) .. ".json"
+    local ok, ex = pcall(isfile, js)
+    if not (ok and ex) then return nil end
+    local okr, d = pcall(function() return HttpService:JSONDecode(readfile(js)) end)
+    if okr and type(d) == "table" and d.n and d.cw and d.ch and d.cols and type(d.delays) == "table" then return d end
+end
+
+-- ---------- LoadAnim keeps the gif url ----------
+local aLoaded = false
+function Lib:LoadAnim()
+    if aLoaded then return self.Anim end
+    aLoaded = true
+    if FsOk() then
+        pcall(function()
+            local p = self.ConfigFolder .. "/animart.json"
+            if not isfile(p) then return end
+            local d = HttpService:JSONDecode(readfile(p))
+            if type(d) ~= "table" then return end
+            for k in pairs(NAMES) do
+                local e = d[k]
+                if type(e) == "table" and type(e.file) == "string" and #e.file < 200 and isfile(e.file) then
+                    self.Anim[k] = { v = type(e.v) == "string" and e.v or "", file = e.file,
+                        gif = (type(e.gif) == "string" and #e.gif < 400) and e.gif or nil }
+                end
+            end
+        end)
+    end
+    return self.Anim
+end
+
+-- ---------- remember every mounted layer ----------
+local PrevMount = Lib._P83Mount
+function Lib:_P83Mount(kind, host, o)
+    local L = PrevMount(self, kind, host, o)
+    if L and not L._p91 then L._p91 = true All[#All + 1] = L end
+    return L
+end
+
+-- ---------- painting ----------
+local function Clear(L)
+    pcall(function() if L.cg then L.cg:Destroy() end end)
+    pcall(function() if L.real and L.vf then L.vf:Destroy() end end)
+    L.cg, L.vf, L.spr, L.real, L.sig, L.fail = nil, nil, nil, nil, nil, nil
+end
+
+function Lib:_P83Paint(kind, L)
+    local host = L.host
+    if not (host and host.Parent) then return end
+    local A = self:LoadAnim()[kind]
+    local asset = A and A.file and CustomAsset(A.file)
+    if not asset then Clear(L) return end
+    local sig = tostring(A.file) .. "|" .. tostring(A.gif)
+    if L.fail == sig then return end
+    if L.sig == sig and L.cg and L.cg.Parent then return end
+    if not (L.cg and L.cg.Parent) then
+        local ok = pcall(function()
+            local cg = Instance.new("CanvasGroup")
+            cg.Name, cg.BackgroundTransparency, cg.BorderSizePixel, cg.Active = "AnimLayer", 1, 0, false
+            cg.Size = UDim2.fromScale(1, 1)
+            cg.ZIndex = L.o.under and 0 or (kind == "banner" and host.ZIndex + 2 or host.ZIndex)
+            cg.Parent = host
+            local cr = Instance.new("UICorner")
+            cr.Parent = cg
+            L.cg, L.cr = cg, cr
+        end)
+        if not ok then return end
+    end
+    pcall(function() if L.spr then L.spr.img:Destroy() end end)
+    pcall(function() if L.real and L.vf then L.vf:Destroy() end end)
+    L.spr, L.vf, L.real = nil, nil, nil
+    if A.gif then
+        local meta = MetaFor(A.gif)
+        if not meta then
+            L.sig = nil
+            Build(A.gif, function(m)
+                if m then pcall(Lib._P83Paint, Lib, kind, L) else L.fail = sig end
+            end)
+            return
+        end
+        local img = Instance.new("ImageLabel")
+        img.Name, img.BackgroundTransparency, img.BorderSizePixel = "Spr", 1, 0
+        img.Size, img.ScaleType, img.Image = UDim2.fromScale(1, 1), Enum.ScaleType.Crop, asset
+        img.ImageRectSize, img.ImageRectOffset = Vector2.new(meta.cw, meta.ch), Vector2.zero
+        img.Parent = L.cg
+        L.spr = { img = img, meta = meta, fi = 1, ft = 0 }
+        L.vf = { Playing = false }
+    else
+        pcall(function()
+            local vf = Instance.new("VideoFrame")
+            vf.Name, vf.BackgroundTransparency, vf.BorderSizePixel = "Anim", 1, 0
+            vf.Size, vf.Looped, vf.Volume, vf.ZIndex = UDim2.fromScale(1, 1), true, 0, L.cg.ZIndex
+            vf.Video = asset
+            vf.Parent = host
+            vf.Playing = true
+            L.vf, L.real = vf, true
+        end)
+    end
+    L.sig = sig
+end
+
+-- frame stepping
+Lib:Connect(RunService.Heartbeat, function(dt)
+    for i = #All, 1, -1 do
+        local L = All[i]
+        if not (L.host and L.host.Parent) then
+            table.remove(All, i)
+        else
+            local on = L.cg and L.cg.Parent and L.cg.Visible
+            if L.real and L.vf then pcall(function() L.vf.Visible = on and true or false end) end
+            local s = L.spr
+            if s and on and s.img.Parent then
+                local m = s.meta
+                s.ft = s.ft + dt * 1000
+                local moved, guard = false, 0
+                while guard < 8 do
+                    guard = guard + 1
+                    local d = tonumber(m.delays[s.fi]) or 100
+                    if d < 20 then d = 100 end
+                    if s.ft < d then break end
+                    s.ft = s.ft - d
+                    s.fi = s.fi % m.n + 1
+                    moved = true
+                end
+                if moved then
+                    local k = s.fi - 1
+                    s.img.ImageRectOffset = Vector2.new((k % m.cols) * m.cw, math.floor(k / m.cols) * m.ch)
+                end
+            end
+        end
+    end
+end)
+
+-- ---------- SetAnim: only says "animated" when it really worked ----------
+function Lib:SetAnim(kind, r, after)
+    if not NAMES[kind] then return end
+    local A = self:LoadAnim()
+    if not r then
+        if A[kind] then A[kind] = nil self:SaveAnim() end
+        self:_P83Sync(kind)
+        return
+    end
+    if not HasAssets() then
+        self:Notify({ Title = "GIF", Text = "Your executor can't load image/video files, so GIFs can't be used here.", Type = "warn", Duration = 5 })
+        return
+    end
+    self:Notify({ Title = "GIF", Text = "Preparing...", Type = "info", Duration = 3 })
+    local function Finish(entry)
+        A[kind] = entry
+        Lib:SaveAnim()
+        Lib:_P83Sync(kind)
+        Lib:Notify({ Title = "GIF", Text = "Your " .. NAMES[kind] .. " is now animated.", Type = "success", Duration = 3 })
+        if after then Safe(after) end
+    end
+    local function Video()
+        Lib:MediaFile(r.v, function(path)
+            if not path then
+                Lib:Notify({ Title = "GIF", Text = "Couldn't download that GIF. Try another one.", Type = "error", Duration = 5 })
+            elseif tostring(path):match("%.(%w+)$") == "mp4" then
+                Lib:Notify({ Title = "GIF", Text = "That GIF can't be animated here (MP4 only). Pick a Tenor GIF or set Video format to webm.", Type = "error", Duration = 6 })
+            else
+                Finish({ v = r.v, file = path })
+            end
+        end)
+    end
+    local gif = GifFor(r)
+    if gif then
+        Build(gif, function(meta)
+            if meta then Finish({ v = r.v, file = meta.path, gif = gif }) else Video() end
+        end)
+    else
+        Video()
+    end
+end
+
+-- repaint anything already mounted once chat/menu exist
+task.delay(3, function()
+    if Lib.Unloaded then return end
+    for _, k in ipairs({ "pfp", "banner", "ui", "chat" }) do pcall(Lib._P83Sync, Lib, k) end
+end)
+
+end
+-- ===================== end patch 9.1 =====================
+  
   return Lib
