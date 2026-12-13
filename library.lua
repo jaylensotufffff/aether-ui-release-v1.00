@@ -24675,4 +24675,3249 @@ end
 end
 -- ===================== end patch 7.9 =====================
 
-return Lib
+-- ===================== Aether patch 8.1 =====================
+-- Paste right above the final `return Lib` (after patch 8.0). Needs worker.js v2.9.0.
+do
+local P = {}
+Lib.Version = "8.1.0"
+
+local MAXV = 6000000
+local HOVER_W = 0.4
+
+-- ---------- helpers (8.0 keeps its own copies private) ----------
+local function H32(s)
+    local h = 5381
+    for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
+    return string.format("%08x", h)
+end
+
+local function HostOf(u)
+    local h = tostring(u):match("^https://([^/%?#:]+)")
+    return h and h:lower() or nil
+end
+
+local function HostOk(u)
+    local h = HostOf(u)
+    if not h or not h:match("^[%w%.%-]+$") then return false end
+    for _, s in ipairs(Lib.MediaHosts or { "tenor.com", "giphy.com" }) do
+        if h == s or h:sub(-(#s + 1)) == "." .. s then return true end
+    end
+    return false
+end
+
+local function SafeUrl(u)
+    u = tostring(u or "")
+    if #u < 12 or #u > 220 then return false end
+    if u:find("[%s%[%]|<>'\"\\%c]") then return false end
+    return HostOk(u)
+end
+
+local function CleanUrl(u)
+    u = Trim(tostring(u or ""))
+    local h = HostOf(u)
+    if h and (h == "giphy.com" or h:sub(-10) == ".giphy.com") then u = u:match("^[^%?#]+") or u end
+    return u
+end
+
+local function HasAssets() return FsOk() and ((getcustomasset or getsynasset) ~= nil) end
+
+local function VidExt(b)
+    if b:sub(1, 4) == "\26\69\223\163" then return ".webm" end
+    if b:sub(5, 8) == "ftyp" then return ".mp4" end
+    return nil
+end
+
+local function ExeName()
+    local ok, n = pcall(function() if identifyexecutor then return (identifyexecutor()) end end)
+    return (ok and n) and tostring(n) or ""
+end
+
+local function Opt(idx, v)
+    local o = Lib.Options[idx]
+    if o then pcall(o.SetValue, o, v, true) end
+end
+
+-- ==================== 1) GIFs: worker first ====================
+P.GifFind = Lib._GifFind
+function Lib:_GifFind(q, S)
+    if S.src == nil or S.src == "worker" then
+        local chat = self.ChatObj
+        local d
+        if chat and chat.Request and chat.Config and chat.Config.Url and not chat.Blocked then
+            d = Decode(chat:_Do("/gifs", { q = q, pos = S.wpos or "", fmt = self:LoadMediaPrefs().Format }))
+        end
+        if d and d.ok and type(d.results) == "table" and #d.results > 0 then
+            local out, seen = {}, {}
+            for _, r in ipairs(d.results) do
+                local v = type(r.v) == "string" and CleanUrl(r.v) or nil
+                if v and SafeUrl(v) and not seen[v] then
+                    seen[v] = true
+                    local t = type(r.thumb) == "string" and r.thumb ~= "" and CleanUrl(r.thumb) or nil
+                    if t and not SafeUrl(t) then t = nil end
+                    out[#out + 1] = { k = "gif", v = v, thumb = t, w = tonumber(r.w), h = tonumber(r.h),
+                        title = (type(r.title) == "string" and r.title ~= "") and r.title or nil }
+                end
+            end
+            if #out > 0 then
+                S.src = "worker"
+                S.wpos = type(d.next) == "string" and d.next or ""
+                S.more = S.wpos ~= ""
+                return out, S.more
+            end
+        end
+        if S.src == "worker" then
+            S.more = false
+            return {}, false
+        end
+    end
+    return P.GifFind(self, q, S)
+end
+
+-- thumbnails: direct fetch for png/jpg, otherwise the relay (/gifthumb turns a GIF into a PNG)
+function Lib:MediaThumb(chat, url, cb)
+    if type(url) ~= "string" or url == "" or url == "-" then return end
+    if not HasAssets() then return end
+    task.spawn(function()
+        pcall(function() CachePath("x", "image/png") end)
+        local base = Lib.ConfigFolder .. "/cache/mt_" .. H32(url)
+        local asset
+        for _, ext in ipairs({ ".jpg", ".png", ".bmp" }) do
+            local ok, ex = pcall(isfile, base .. ext)
+            if ok and ex then asset = CustomAsset(base .. ext) break end
+        end
+        if not asset then
+            local body, ext
+            if not url:lower():find("%.gif") then
+                body = Fetch(url)
+                ext = type(body) == "string" and ThumbExt(body) or nil
+            end
+            if not ext then
+                local c = chat or Lib.ChatObj
+                if c and c.Request and c.Config and c.Config.Url then
+                    local res = c:_Do("/gifthumb", { u = url })
+                    if res and res.StatusCode == 200 and type(res.Body) == "string" and #res.Body > 64 and res.Body:sub(1, 1) ~= "{" then
+                        body = res.Body
+                        ext = ThumbExt(body)
+                    end
+                end
+            end
+            if ext and pcall(writefile, base .. ext, body) then asset = CustomAsset(base .. ext) end
+        end
+        if asset then Safe(cb, asset) end
+    end)
+end
+
+-- videos: direct fetch, then the relay proxy (/gifvid)
+local VPend = {}
+function Lib:MediaFile(url, cb)
+    if not HasAssets() then Safe(cb, nil) return end
+    if VPend[url] then table.insert(VPend[url], cb) return end
+    VPend[url] = { cb }
+    task.spawn(function()
+        pcall(function() CachePath("x", "image/png") end)
+        local base = Lib.ConfigFolder .. "/cache/vid_" .. H32(url)
+        local path
+        for _, ext in ipairs({ ".webm", ".mp4" }) do
+            local ok, ex = pcall(isfile, base .. ext)
+            if ok and ex then path = base .. ext break end
+        end
+        if not path then
+            local body = Fetch(url)
+            local ext = (type(body) == "string" and #body > 256 and #body <= MAXV) and VidExt(body) or nil
+            if not ext then
+                local c = Lib.ChatObj
+                if c and c.Request and c.Config and c.Config.Url then
+                    local res = c:_Do("/gifvid", { u = url })
+                    if res and res.StatusCode == 200 and type(res.Body) == "string" and #res.Body > 256 and #res.Body <= MAXV then
+                        body = res.Body
+                        ext = VidExt(body)
+                    end
+                end
+            end
+            if ext and pcall(writefile, base .. ext, body) then path = base .. ext end
+        end
+        local w = VPend[url]
+        VPend[url] = nil
+        for _, f in ipairs(w or {}) do Safe(f, path) end
+    end)
+end
+
+-- executors that can't show local files: a plain card instead of a dead X
+P.MediaCard = Chat._MediaCard
+function Chat:_MediaCard(parent, e, dw, dh, order, o)
+    local holder, c = P.MediaCard(self, parent, e, dw, dh, order, o)
+    pcall(function()
+        if not HasAssets() then
+            c.err = true
+            c.thumb.Visible = false
+            c.play.Visible = false
+            holder.Text = "GIF  ·  tap to open"
+            holder.TextSize = 12
+        end
+    end)
+    return holder, c
+end
+
+-- ==================== 2) cursor calibration ====================
+local calTick = 0
+local function CalPath() return Lib.ConfigFolder .. "/ptrcal.json" end
+
+local function SavePtrCal()
+    if not FsOk() then return end
+    calTick = calTick + 1
+    local t = calTick
+    task.delay(0.5, function()
+        if t ~= calTick then return end
+        pcall(function()
+            if not isfolder(Lib.ConfigFolder) then makefolder(Lib.ConfigFolder) end
+            writefile(CalPath(), HttpService:JSONEncode({ exe = ExeName(), x = Lib.PtrShift.X, y = Lib.PtrShift.Y }))
+        end)
+    end)
+end
+
+function Lib:LoadPtrCal()
+    if self._ptrLoaded or not FsOk() then return end
+    self._ptrLoaded = true
+    pcall(function()
+        local p = CalPath()
+        if not isfile(p) then return end
+        local d = HttpService:JSONDecode(readfile(p))
+        if type(d) == "table" and d.exe == ExeName() and tonumber(d.x) and tonumber(d.y) then
+            self.PtrShift = Vector2.new(tonumber(d.x), tonumber(d.y))
+            Opt("PtrOffset", tonumber(d.y))
+        end
+    end)
+end
+
+-- watches the real cursor against thin invisible bands whose position is known
+function Lib:_P81Learner()
+    if self.Touch or self._lrn81 then return end
+    local ok, gui = pcall(MakeGui, 998)
+    if not (ok and gui) then return end
+    self._lrn81 = gui
+    local BH, bands, hist, lastH, lastT = 4, {}, {}, 0, 0
+    local function Learn(f)
+        local now = os.clock()
+        if now - lastT < 0.04 then return end
+        lastT = now
+        local m = UIS:GetMouseLocation()
+        local dy = (f.AbsolutePosition.Y + BH / 2) - m.Y
+        if math.abs(dy) > 120 then return end
+        hist[#hist + 1] = dy
+        if #hist > 10 then table.remove(hist, 1) end
+        if #hist < 6 then return end
+        local s = table.clone(hist)
+        table.sort(s)
+        if s[#s] - s[1] > BH * 2 + 2 then return end
+        local med = Round(s[math.ceil(#s / 2)])
+        if math.abs(med - self.PtrShift.Y) >= 3 then
+            self.PtrShift = Vector2.new(self.PtrShift.X, med)
+            SavePtrCal()
+            Opt("PtrOffset", Clamp(med, -80, 80))
+        end
+    end
+    local function Build()
+        local h = gui.AbsoluteSize.Y
+        if h <= 0 or h == lastH then return end
+        lastH = h
+        for _, b in ipairs(bands) do b:Destroy() end
+        bands = {}
+        for i = 0, math.ceil(h / BH) do
+            local f = Instance.new("Frame")
+            f.BackgroundTransparency, f.BorderSizePixel, f.Active = 1, 0, false
+            f.Size, f.Position = UDim2.new(1, 0, 0, BH), UDim2.fromOffset(0, i * BH)
+            f.Parent = gui
+            f.InputChanged:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseMovement then Learn(f) end
+            end)
+            bands[#bands + 1] = f
+        end
+    end
+    Build()
+    Lib:Connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function() task.defer(Build) end)
+end
+
+function Lib:CalibrateCursor()
+    if self.Touch then
+        self:Notify({ Title = "Cursor", Text = "Touch is calibrated automatically.", Type = "info" })
+        return
+    end
+    local ov = New("TextButton", { Name = "CursorCal", Text = "", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.35,
+        BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 300, Parent = self.Overlay })
+    local label = New("TextLabel", { Text = "Click the center of the circle (1/3)", Font = Lib.FontBold, TextSize = 16, Size = UDim2.new(1, 0, 0, 24),
+        AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.fromScale(0.5, 0.3), ZIndex = 301, Parent = ov })
+    local target = New("TextButton", { Text = "", Size = UDim2.fromOffset(44, 44), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        ZIndex = 301, Theme = { BackgroundColor3 = "Accent" }, Parent = ov })
+    Corner(target, 22)
+    local cancel = New("TextButton", { Text = "Cancel", TextSize = 13, Size = UDim2.fromOffset(70, 28), AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.fromScale(0.5, 0.8), BackgroundTransparency = 0, ZIndex = 302, Theme = { BackgroundColor3 = "Field", TextColor3 = "Text" }, Parent = ov })
+    Corner(cancel, 5)
+    cancel.Activated:Connect(function() ov:Destroy() end)
+    local spots, taps = { Vector2.new(0.5, 0.5), Vector2.new(0.3, 0.42), Vector2.new(0.7, 0.58) }, {}
+    target.InputBegan:Connect(function(input)
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+        local m = UIS:GetMouseLocation()
+        local c = target.AbsolutePosition + target.AbsoluteSize / 2
+        taps[#taps + 1] = c - m
+        if #taps < 3 then
+            local s = spots[#taps + 1]
+            target.Position = UDim2.fromScale(s.X, s.Y)
+            label.Position = UDim2.fromScale(0.5, s.Y - 0.12)
+            label.Text = "Again (" .. (#taps + 1) .. "/3)"
+            return
+        end
+        local sx, sy = 0, 0
+        for _, t in ipairs(taps) do sx, sy = sx + t.X, sy + t.Y end
+        Lib.PtrShift = Vector2.new(Round(sx / #taps), Round(sy / #taps))
+        SavePtrCal()
+        Opt("PtrOffset", Clamp(Lib.PtrShift.Y, -80, 80))
+        ov:Destroy()
+        Lib:Notify({ Title = "Cursor", Text = "Calibrated (" .. Lib.PtrShift.X .. ", " .. Lib.PtrShift.Y .. " px). Saved.", Type = "success" })
+    end)
+end
+
+function Lib:ResetCursorCal()
+    self.PtrShift = Vector2.zero
+    SavePtrCal()
+    Opt("PtrOffset", 0)
+    self:Notify({ Title = "Cursor", Text = "Cursor offset reset.", Type = "info" })
+end
+
+-- ==================== 3) account tokens ====================
+local tokens, tokLoaded = {}, false
+local Auth = { busy = false, backoff = 0, prompted = false, need = nil, err = nil }
+local rawReq
+
+local function TokPath() return Lib.ConfigFolder .. "/auth.json" end
+
+local function LoadTokens()
+    if tokLoaded then return end
+    tokLoaded = true
+    if not FsOk() then return end
+    pcall(function()
+        local p = TokPath()
+        if not isfile(p) then return end
+        local d = HttpService:JSONDecode(readfile(p))
+        if type(d) ~= "table" then return end
+        for k, v in pairs(d) do
+            if type(k) == "string" and type(v) == "string" and #v >= 20 and #v <= 128 then tokens[k] = v end
+        end
+    end)
+end
+
+local function SaveTokens()
+    if not FsOk() then return end
+    pcall(function()
+        if not isfolder(Lib.ConfigFolder) then makefolder(Lib.ConfigFolder) end
+        writefile(TokPath(), HttpService:JSONEncode(tokens))
+    end)
+end
+
+local function CallAuth(path)
+    local req = rawReq
+    if not req then return nil end
+    local ok, res = pcall(req, {
+        Url = Lib.DefaultChatUrl .. path .. "?uid=" .. LocalPlayer.UserId .. "&name=" .. UrlEncode(LocalPlayer.Name),
+        Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = "{}",
+    })
+    if not ok then return nil end
+    return Decode(res), res
+end
+
+function Lib:AuthHasToken()
+    LoadTokens()
+    return tokens[tostring(LocalPlayer.UserId)] ~= nil
+end
+
+function Lib:AuthForget()
+    LoadTokens()
+    tokens[tostring(LocalPlayer.UserId)] = nil
+    SaveTokens()
+    Auth.backoff, Auth.prompted = 0, false
+end
+
+function Lib:AuthRecover(code)
+    if not code then
+        task.spawn(function()
+            local d = CallAuth("/auth/start")
+            if not (d and d.ok and d.code) then
+                Lib:Notify({ Title = "Account security", Text = (d and d.error) or "Couldn't start verification.", Type = "error" })
+                return
+            end
+            Lib:AuthRecover(tostring(d.code))
+        end)
+        return
+    end
+    Lib:Dialog({ Title = "Verify your Roblox account",
+        Text = "Paste this code anywhere in your Roblox profile description (About), save it, then press Verify:\n\n" .. code
+            .. "\n\nYou can remove it again afterwards. The code works for 10 minutes.",
+        Buttons = {
+            { Text = "Cancel" },
+            { Text = "Copy code", Callback = function() Copy(code, "Verification code") Lib:AuthRecover(code) end },
+            { Text = "Verify", Primary = true, Callback = function()
+                task.spawn(function()
+                    local d = CallAuth("/auth/verify")
+                    if d and d.ok and type(d.token) == "string" then
+                        LoadTokens()
+                        tokens[tostring(LocalPlayer.UserId)] = d.token
+                        SaveTokens()
+                        Auth.backoff, Auth.prompted = 0, false
+                        Lib:Notify({ Title = "Account security", Text = "Verified. This device now has access to your account.", Type = "success" })
+                        local c = Lib.ChatObj
+                        if c then c:Reconnect() task.spawn(function() pcall(c._PollOnce, c) end) end
+                    else
+                        Lib:Notify({ Title = "Account security", Text = (d and d.error) or "Couldn't reach the server.", Type = "error", Duration = 6 })
+                        if d and d.auth == "expired" then Lib:AuthRecover() else Lib:AuthRecover(code) end
+                    end
+                end)
+            end },
+        } })
+end
+
+local function Register()
+    LoadTokens()
+    local uid = tostring(LocalPlayer.UserId)
+    if tokens[uid] then return true end
+    if os.clock() < Auth.backoff then return false end
+    if Auth.busy then
+        local t0 = os.clock()
+        while Auth.busy and os.clock() - t0 < 10 do task.wait(0.1) end
+        return tokens[uid] ~= nil
+    end
+    Auth.busy = true
+    local d = CallAuth("/auth/register")
+    Auth.busy = false
+    if d and d.ok and type(d.token) == "string" then
+        tokens[uid] = d.token
+        SaveTokens()
+        return true
+    end
+    Auth.backoff = os.clock() + 20
+    Auth.err = (d and d.error) or "Couldn't reach the chat server."
+    Auth.need = d and d.auth or nil
+    if Auth.need and not Auth.prompted then
+        Auth.prompted = true
+        task.defer(function() Lib:AuthRecover() end)
+    end
+    return false
+end
+
+local function Denied()
+    return { StatusCode = 401, Body = HttpService:JSONEncode({ ok = false, auth = Auth.need or "claimed",
+        error = Auth.err or "Account not verified. Open Chat > User Settings > My Account > Account security." }) }
+end
+
+local function Authed(raw)
+    return function(req, ...)
+        local base = Lib.DefaultChatUrl
+        if type(req) ~= "table" or type(req.Url) ~= "string" or req.Url:sub(1, #base) ~= base then return raw(req, ...) end
+        if req.Url:sub(#base + 1, #base + 6) == "/auth/" then return raw(req, ...) end
+        LoadTokens()
+        local uid = tostring(LocalPlayer.UserId)
+        if not tokens[uid] and not Register() then return Denied() end
+        req.Headers = req.Headers or {}
+        req.Headers["X-Aether-Token"] = tokens[uid]
+        local res = raw(req, ...)
+        if res and res.StatusCode == 401 then
+            local d = Decode(res)
+            if d and d.auth then
+                tokens[uid] = nil
+                SaveTokens()
+                if Register() then
+                    req.Headers["X-Aether-Token"] = tokens[uid]
+                    return raw(req, ...)
+                end
+                return Denied()
+            end
+        end
+        return res
+    end
+end
+
+-- chats created from now on get an authenticated request function from the start
+local PrevGR = GetRequest
+GetRequest = function()
+    local r = PrevGR()
+    if not r then return nil end
+    rawReq = r
+    return Authed(r)
+end
+
+-- ==================== 4) no Lib in getgenv ====================
+local Handle = setmetatable({ Unload = function() Lib:Unload() end }, { __metatable = "locked" })
+pcall(function()
+    local env = getgenv and getgenv()
+    if env and env.__AetherUI == Lib then env.__AetherUI = Handle end
+end)
+
+P.Unload = Lib.Unload
+function Lib:Unload()
+    pcall(function()
+        local env = getgenv and getgenv()
+        if env and env.__AetherUI == Handle then env.__AetherUI = nil end
+    end)
+    pcall(function() if self._lrn81 then self._lrn81:Destroy() end end)
+    return P.Unload(self)
+end
+
+-- ==================== 5) groupbox hover line + duplicate cleanup ====================
+function Lib:_P81Box(box)
+    local head = box and box.Frame and box.Frame:FindFirstChild("Head")
+    if not head or head:GetAttribute("p81") then return end
+    head:SetAttribute("p81", true)
+    local bar = New("Frame", { Name = "HoverLine", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.fromScale(0.5, 1), Size = UDim2.new(0, 0, 0, 2),
+        BackgroundTransparency = 0, ZIndex = 3, Theme = { BackgroundColor3 = "Accent" }, Parent = head })
+    Corner(bar, 1)
+    local hov, down = false, false
+    local function Paint()
+        Tween(bar, { Size = UDim2.new(hov and HOVER_W or 0, 0, 0, down and 3 or 2) }, 0.2, Enum.EasingStyle.Quint)
+    end
+    head.MouseEnter:Connect(function() hov = true Paint() end)
+    head.MouseLeave:Connect(function() hov, down = false, false Paint() end)
+    head.InputBegan:Connect(function(i) if IsPress(i) then down = true Paint() end end)
+    head.InputEnded:Connect(function(i) if IsPress(i) then down = false Paint() end end)
+end
+
+P.AddGroupbox = SubTab.AddGroupbox
+function SubTab:AddGroupbox(name, side, opts)
+    local box = P.AddGroupbox(self, name, side, opts)
+    pcall(Lib._P81Box, Lib, box)
+    return box
+end
+
+local function BuiltinTab(t) return t.Name == "Profile" or t.Name == "Settings" end
+
+-- Only the built-in tabs are touched. The copy that Lib.Options points at (the last one built) is kept.
+function Lib:_P81Dedupe(w)
+    if not (w and w.Tabs) then return end
+    local lastTab = {}
+    for _, t in ipairs(w.Tabs) do if BuiltinTab(t) then lastTab[t.Name] = t end end
+    for i = #w.Tabs, 1, -1 do
+        local t = w.Tabs[i]
+        if BuiltinTab(t) and lastTab[t.Name] ~= t then
+            pcall(function() t.Rail.Button:Destroy() end)
+            pcall(function() t.Scroll:Destroy() end)
+            pcall(function() t.PillHolder:Destroy() end)
+            local keep = lastTab[t.Name]
+            if w.ActiveTab == t then w.ActiveTab = nil pcall(w.SelectTab, w, keep) end
+            if w.ProfileTab == t then w.ProfileTab = keep end
+            table.remove(w.Tabs, i)
+        end
+    end
+    for _, t in ipairs(w.Tabs) do
+        if BuiltinTab(t) then
+            local lastSub = {}
+            for _, s in ipairs(t.Subs) do lastSub[s.Name] = s end
+            local removed = false
+            for i = #t.Subs, 1, -1 do
+                local s = t.Subs[i]
+                if lastSub[s.Name] ~= s then
+                    pcall(function() s.Frame:Destroy() end)
+                    pcall(function() s.Pill:Destroy() end)
+                    table.remove(t.Subs, i)
+                    removed = true
+                end
+            end
+            if removed then
+                if not (t.ActiveSub and table.find(t.Subs, t.ActiveSub)) then t.ActiveSub = t.Subs[1] end
+                if t.ActiveSub then pcall(t.SelectSub, t, t.ActiveSub) end
+                if w.ActiveTab == t then pcall(w._UpdateSubBar, w) end
+            end
+            for _, s in ipairs(t.Subs) do
+                local lastGb = {}
+                for _, g in ipairs(s.Groupboxes) do lastGb[g.Name] = g end
+                for i = #s.Groupboxes, 1, -1 do
+                    local g = s.Groupboxes[i]
+                    if lastGb[g.Name] ~= g then
+                        pcall(function() g.Frame:Destroy() end)
+                        table.remove(s.Groupboxes, i)
+                    end
+                end
+            end
+        end
+    end
+end
+
+function Lib:_P81Sweep()
+    local w = self.MainWindow
+    if not (w and w.Tabs) then return end
+    pcall(self._P81Dedupe, self, w)
+    for _, t in ipairs(w.Tabs) do
+        for _, s in ipairs(t.Subs) do
+            for _, g in ipairs(s.Groupboxes) do pcall(self._P81Box, self, g) end
+        end
+    end
+end
+
+-- ==================== 6) chat settings leave the hub menu ====================
+local function DropEntry(w, obj)
+    for _, t in ipairs(w.Tabs) do
+        for _, s in ipairs(t.Subs) do
+            for _, g in ipairs(s.Groupboxes) do
+                for i = #g.Entries, 1, -1 do
+                    if g.Entries[i].obj == obj then table.remove(g.Entries, i) end
+                end
+            end
+        end
+    end
+end
+
+function Lib:_P81MoveChat(w)
+    local menuGb, appGb, chatGbs = nil, nil, {}
+    for _, t in ipairs(w.Tabs) do
+        for _, s in ipairs(t.Subs) do
+            for _, g in ipairs(s.Groupboxes) do
+                if g.Name == "Menu" then menuGb = g
+                elseif g.Name == "Appearance" then appGb = g
+                elseif g.Name == "Chat look" or g.Name == "Media" then chatGbs[#chatGbs + 1] = g end
+            end
+        end
+    end
+    local sb = self.Options.StatusBarOn
+    if sb and sb.Row and menuGb then
+        DropEntry(w, sb)
+        sb.Row.Parent = menuGb.Container
+        sb.Row.LayoutOrder = menuGb:_NextOrder()
+        table.insert(menuGb.Entries, { row = sb.Row, obj = sb, name = "Status bar (main window)", text = "status bar (main window)" })
+    end
+    for _, g in ipairs(chatGbs) do
+        g:SetVisible(false)
+        g.Entries = {}
+    end
+    local rr = self.Options.RoomyRows
+    if rr and rr.Row then
+        rr.Row.Visible = false
+        DropEntry(w, rr)
+    end
+    if appGb then
+        appGb:AddButtonRow({
+            { Text = "Calibrate cursor", Func = function() Lib:CalibrateCursor() end },
+            { Text = "Reset cursor", Func = function() Lib:ResetCursorCal() end },
+        })
+    end
+end
+
+P.BuildSettingsTab = Lib.BuildSettingsTab
+function Lib:BuildSettingsTab(window)
+    local tab = P.BuildSettingsTab(self, window)
+    local w = window or self.MainWindow
+    pcall(function()
+        if w and not w._p81 then
+            w._p81 = true
+            Lib:_P81MoveChat(w)
+        end
+    end)
+    pcall(Lib._P81Sweep, Lib)
+    return tab
+end
+
+-- ---- cards inside Chat > User Settings ----
+local function SHead(stack, text, order)
+    New("TextLabel", { Text = text, Font = Lib.FontBold, TextSize = 16, Size = UDim2.new(1, 0, 0, 24), TextXAlignment = LEFT, LayoutOrder = order, Parent = stack })
+end
+
+local function SCard(stack, order)
+    local c = New("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Y, LayoutOrder = order, Theme = { BackgroundColor3 = "Card" }, Parent = stack })
+    Corner(c, 8) Stroke(c, "Stroke", 1, 0.4) Pad(c, 16, 2, 16, 2) List(c, 0)
+    return c
+end
+
+local function MLine(card, label, desc, order)
+    local r = New("Frame", { Size = UDim2.new(1, 0, 0, desc and 56 or 46), BackgroundTransparency = 1, LayoutOrder = order, Parent = card })
+    New("TextLabel", { Text = label, TextSize = 14, Size = UDim2.new(1, -210, 0, 18), Position = UDim2.fromOffset(0, desc and 10 or 14), TextXAlignment = LEFT,
+        TextTruncate = Enum.TextTruncate.AtEnd, Parent = r })
+    if desc then
+        New("TextLabel", { Text = desc, TextSize = 11, Size = UDim2.new(1, -210, 0, 14), Position = UDim2.fromOffset(0, 30), TextXAlignment = LEFT,
+            TextTruncate = Enum.TextTruncate.AtEnd, Theme = { TextColor3 = "Dim" }, Parent = r })
+    end
+    New("Frame", { Size = UDim2.new(1, 0, 0, 1), AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), BackgroundTransparency = 0.6,
+        Theme = { BackgroundColor3 = "Stroke" }, Parent = r })
+    local R = New("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(0, 32), AutomaticSize = X,
+        BackgroundTransparency = 1, Parent = r })
+    List(R, 6, Enum.FillDirection.Horizontal, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+    return r, R
+end
+
+local function MBtn(parent, text, fn, primary)
+    local b = New("TextButton", { Text = text, TextSize = 12, AutomaticSize = X, Size = UDim2.fromOffset(0, 28), BackgroundTransparency = 0,
+        Theme = { BackgroundColor3 = primary and "Accent" or "FieldHover", TextColor3 = primary and "OnAccent" or "Text" }, Parent = parent })
+    Corner(b, 5) Pad(b, 12, 0, 12, 0)
+    b.Activated:Connect(function() fn(b) end)
+    return b
+end
+
+local function MToggle(parent, get, set)
+    local on = get() and true or false
+    local b = New("TextButton", { Text = "", Size = UDim2.fromOffset(42, 24), BackgroundTransparency = 0, BackgroundColor3 = on and Lib.Theme.Accent or Lib.Theme.Stroke, Parent = parent })
+    Corner(b, 12)
+    local k = New("Frame", { Size = UDim2.fromOffset(18, 18), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, on and 21 or 3, 0.5, 0), BackgroundColor3 = WHITE, Parent = b })
+    Corner(k, 9)
+    b.Activated:Connect(function()
+        on = not on
+        Tween(b, { BackgroundColor3 = on and Lib.Theme.Accent or Lib.Theme.Stroke }, 0.12)
+        Tween(k, { Position = UDim2.new(0, on and 21 or 3, 0.5, 0) }, 0.14)
+        set(on)
+    end)
+end
+
+local function MSeg(parent, values, getv, setv)
+    local f = New("Frame", { Size = UDim2.fromOffset(#values * 84, 28), BackgroundTransparency = 0, Theme = { BackgroundColor3 = "Field" }, Parent = parent })
+    Corner(f, 6)
+    local btns = {}
+    local function Paint()
+        for v, b in pairs(btns) do
+            local on = v == getv()
+            b.BackgroundColor3 = on and Lib.Theme.Accent or Lib.Theme.Field
+            b.TextColor3 = on and Lib.KnobOn() or Lib.Theme.SubText
+        end
+    end
+    for i, v in ipairs(values) do
+        local b = New("TextButton", { Text = v, TextSize = 12, Size = UDim2.new(1 / #values, -4, 1, -4), Position = UDim2.new((i - 1) / #values, 2, 0, 2), BackgroundTransparency = 0, Parent = f })
+        Corner(b, 5)
+        btns[v] = b
+        b.Activated:Connect(function() setv(v) Paint() end)
+    end
+    Paint()
+end
+
+function Chat:_P81ChatCards(stack)
+    local chat = self
+    local L71, L72, L = Lib:LoadLook71(), Lib:LoadLook72(), Lib:LoadLook()
+    local M = Lib:LoadMediaPrefs()
+
+    SHead(stack, "Chat look", 1000)
+    local c = SCard(stack, 1001)
+    local n = 0
+    local function Line(label, desc, build)
+        n = n + 1
+        local _, R = MLine(c, label, desc, n)
+        build(R)
+    end
+    Line("Member list (fullscreen)", "Discord layout: shows who is in the chat on the right", function(R)
+        MToggle(R, function() return L71.Members end, function(v)
+            L71.Members = v
+            Lib:SaveLook71()
+            Opt("ChatMembers", v)
+            pcall(function() chat:_SidebarLayout() chat:_RefreshMembers(true) end)
+        end)
+    end)
+    Line("Welcome header", "The intro at the top of a chat", function(R)
+        MToggle(R, function() return L71.Welcome end, function(v)
+            L71.Welcome = v
+            Lib:SaveLook71()
+            Opt("ChatWelcome", v)
+            pcall(function() if chat._wel then chat._wel.key = nil end chat:_PaintWelcome() end)
+        end)
+    end)
+    Line("Compact fullscreen width", nil, function(R)
+        MSeg(R, { "Narrow", "Medium", "Wide" }, function()
+            if L71.CompactW <= 680 then return "Narrow" elseif L71.CompactW >= 860 then return "Wide" end
+            return "Medium"
+        end, function(v)
+            L71.CompactW = v == "Narrow" and 600 or (v == "Wide" and 960 or 760)
+            Lib:SaveLook71()
+            Opt("ChatCompactW", L71.CompactW)
+            pcall(function() chat:_SidebarLayout() end)
+        end)
+    end)
+    Line("Show offline members", "Lists people who are offline too", function(R)
+        MToggle(R, function() return L72.Offline end, function(v)
+            L72.Offline = v
+            Lib:SaveLook72()
+            Opt("ChatOffline", v)
+            pcall(function()
+                if chat._mem then chat._mem.sig = "" end
+                if v then chat:_KickAllUsers(true) end
+                chat:_RefreshMembers(true)
+            end)
+        end)
+    end)
+    Line("Member list in windowed chat", "Widens the chat panel by 232 px", function(R)
+        MToggle(R, function() return L72.Win end, function(v)
+            L72.Win = v
+            Lib:SaveLook72()
+            Opt("ChatPeopleWin", v)
+            pcall(function() chat:_ApplyLayout() chat:_SidebarLayout() chat:_RefreshMembers(true) end)
+        end)
+    end)
+    Line("Roomy chat messages", "Bigger avatars, hover rows, mention stripe", function(R)
+        MToggle(R, function() return L.Rows end, function(v)
+            L.Rows = v
+            Lib:SaveLook()
+            pcall(function() chat:_ReloadMessages() end)
+        end)
+    end)
+
+    SHead(stack, "GIFs & media", 1010)
+    local mc = SCard(stack, 1011)
+    local m = 0
+    local function MLn(label, desc, build)
+        m = m + 1
+        local _, R = MLine(mc, label, desc, m)
+        build(R)
+    end
+    MLn("Autoplay GIFs & videos", "Off: cards show a play button. Max 4 play at once.", function(R)
+        MToggle(R, function() return M.Autoplay end, function(v)
+            M.Autoplay = v
+            Lib:SaveMediaPrefs()
+            Opt("MediaAutoplay", v)
+            pcall(Lib._MediaTick, Lib)
+        end)
+    end)
+    MLn("Video format", "If GIF cards show an X, try the other one", function(R)
+        MSeg(R, { "webm", "mp4" }, function() return M.Format end, function(v)
+            M.Format = v
+            Lib:SaveMediaPrefs()
+            Opt("MediaFormat", v)
+        end)
+    end)
+    MLn("GIF cache", "Downloaded GIF videos and thumbnails", function(R)
+        MBtn(R, "Clear", function()
+            local k = Lib:ClearMediaCache()
+            Lib:Notify({ Title = "Media", Text = "Removed " .. k .. " cached files.", Type = "success", Duration = 2.5 })
+        end)
+    end)
+end
+
+function Chat:_P81AccountCards(stack)
+    SHead(stack, "Account security", 1000)
+    local c = SCard(stack, 1001)
+    local has = Lib:AuthHasToken()
+    local _, R = MLine(c, "This device", has and "Protected: only this install can use your account in chat" or "Not verified yet. Chat can't connect until you verify.", 1)
+    if not has then MBtn(R, "Verify", function() Auth.backoff, Auth.prompted = 0, false Lib:AuthRecover() end, true) end
+    local _, R2 = MLine(c, "Verify or recover", "Prove you own this Roblox account with a code in your profile description", 2)
+    MBtn(R2, "Start", function() Lib:AuthRecover() end)
+    local _, R3 = MLine(c, "Forget this device", "Removes the saved token. You will need to verify again.", 3)
+    MBtn(R3, "Forget", function()
+        Lib:AuthForget()
+        Lib:Notify({ Title = "Account security", Text = "Token removed from this device.", Type = "info", Duration = 3 })
+    end)
+end
+
+local function Inject(chat, d)
+    if not (d.Parent and d:IsA("TextLabel")) or d:GetAttribute("p81") then return end
+    local txt = d.Text
+    if txt == "Name style" and d.Parent:FindFirstChildOfClass("UISizeConstraint") then
+        d:SetAttribute("p81", true)
+        task.defer(function() if d.Parent then chat:_P81ChatCards(d.Parent) end end)
+    elseif txt == "Chat display name" then
+        local card = d.Parent and d.Parent.Parent
+        local stack = card and card.Parent
+        if stack and stack:FindFirstChildOfClass("UISizeConstraint") then
+            d:SetAttribute("p81", true)
+            task.defer(function() if stack.Parent then chat:_P81AccountCards(stack) end end)
+        end
+    end
+end
+
+P.OpenSettings = Chat.OpenSettings
+function Chat:OpenSettings(page)
+    P.OpenSettings(self, page)
+    local root = self._set
+    if root and root.Parent and not root:GetAttribute("p81") then
+        root:SetAttribute("p81", true)
+        for _, d in ipairs(root:GetDescendants()) do pcall(Inject, self, d) end
+        root.DescendantAdded:Connect(function(d)
+            if d:GetAttribute("p81") then return end
+            task.defer(function() if d.Parent then pcall(Inject, self, d) end end)
+        end)
+    end
+end
+
+-- ==================== 7) window hook ====================
+P.CreateWindow = Lib.CreateWindow
+function Lib:CreateWindow(cfg)
+    local win = P.CreateWindow(self, cfg)
+    pcall(function()
+        local env = getgenv and getgenv()
+        if env then
+            env.__AetherUI = Handle
+            if type(cfg) == "table" and cfg.EnvKey then env[cfg.EnvKey] = Handle end
+        end
+    end)
+    pcall(function() Lib:LoadPtrCal() end)
+    pcall(function() Lib:_P81Learner() end)
+    task.delay(1.5, function() if not Lib.Unloaded then pcall(Lib._P81Sweep, Lib) end end)
+    task.delay(4, function() if not Lib.Unloaded then pcall(Lib._P81Sweep, Lib) end end)
+    return win
+end
+
+end
+-- ===================== end patch 8.1 =====================
+
+-- ===================== Aether patch 8.2 =====================
+-- Fixes: the window never appeared after patch 8.1 (the library unloaded itself during CreateWindow).
+do
+local P = {}
+Lib.Version = "8.2.0"
+
+P.Unload = Lib.Unload
+function Lib:Unload()
+    if self._creating82 then return end
+    return P.Unload(self)
+end
+
+P.CreateWindow = Lib.CreateWindow
+function Lib:CreateWindow(cfg)
+    self._creating82 = true
+    local ok, res = pcall(P.CreateWindow, self, cfg)
+    self._creating82 = nil
+    if not ok then error(res, 0) end
+    return res
+end
+
+end
+-- ===================== end patch 8.2 =====================
+
+-- ===================== Aether patch 8.3 (GIF + image search, animated profile art) =====================
+-- Paste right above the final `return Lib` (after patch 8.2).
+-- Needs worker endpoints: /gifs, /gifthumb, /gifvid (from worker v2.9.0) and the existing /search, /thumb.
+--
+--  * New "Media" sub-tab in the Profile tab: search GIFs + images, click a result, pick where it goes.
+--  * "+" menu in chat: GIFs... / Images...   (the image button in the input bar opens it too)
+--  * GIFs can be your profile picture, banner, menu background and chat background (they play as video).
+--  * GIF messages are sent as  [gif|url|w|h]  and show as playable cards (max 4 playing at once).
+--  * Defines everything patch 8.1 expects from the missing patch 8.0 (LoadMediaPrefs, _GifFind, _MediaCard, _MediaTick...).
+do
+local P = {}
+Lib.Version = "8.3.0"
+local MAXPLAY = 4
+local KINDS = { pfp = "profile picture", banner = "banner", ui = "menu background", chat = "chat background" }
+
+-- ==================== helpers ====================
+local function H32(s)
+    local h = 5381
+    for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
+    return string.format("%08x", h)
+end
+
+Lib.MediaHosts = Lib.MediaHosts or { "tenor.com", "giphy.com" }
+
+local function HostOf(u)
+    local h = tostring(u):match("^https://([^/%?#:]+)")
+    return h and h:lower() or nil
+end
+
+local function HostOk(u)
+    local h = HostOf(u)
+    if not h or not h:match("^[%w%.%-]+$") then return false end
+    for _, s in ipairs(Lib.MediaHosts) do
+        if h == s or h:sub(-(#s + 1)) == "." .. s then return true end
+    end
+    return false
+end
+
+local function SafeUrl(u)
+    u = tostring(u or "")
+    if #u < 12 or #u > 220 then return false end
+    if u:find("[%s%[%]|<>'\"\\%c]") then return false end
+    return HostOk(u)
+end
+
+local function CleanUrl(u)
+    u = Trim(tostring(u or ""))
+    local h = HostOf(u)
+    if h and (h == "giphy.com" or h:sub(-10) == ".giphy.com") then u = u:match("^[^%?#]+") or u end
+    return u
+end
+
+local function HasAssets() return FsOk() and ((getcustomasset or getsynasset) ~= nil) end
+
+local function Opt(idx, v)
+    local o = Lib.Options[idx]
+    if o then pcall(o.SetValue, o, v, true) end
+end
+
+local function Vis(g)
+    local p = g
+    while p do
+        if p == Lib.Gui or p == Lib.Overlay then return true end
+        if p:IsA("GuiObject") and not p.Visible then return false end
+        p = p.Parent
+    end
+    return false
+end
+
+local function InView(g)
+    local sf = g:FindFirstAncestorWhichIsA("ScrollingFrame")
+    if not sf then return true end
+    local p, s = g.AbsolutePosition, g.AbsoluteSize
+    local lp, ls = sf.AbsolutePosition, sf.AbsoluteSize
+    return p.Y + s.Y > lp.Y and p.Y < lp.Y + ls.Y
+end
+
+local function ParseGif(txt)
+    txt = Trim(tostring(txt or ""))
+    local u, w, h = txt:match("^%[gif|([^|%]]+)|(%d+)|(%d+)%]$")
+    if not u or not SafeUrl(u) then return nil end
+    return { v = u, w = tonumber(w) or 0, h = tonumber(h) or 0 }
+end
+
+-- ==================== saved prefs ====================
+Lib.MediaPrefs = { Autoplay = true, Format = "webm" }
+do
+    local loaded, tick = false, 0
+    local function Path() return Lib.ConfigFolder .. "/media.json" end
+    function Lib:LoadMediaPrefs()
+        if loaded then return self.MediaPrefs end
+        loaded = true
+        if FsOk() then
+            pcall(function()
+                local p = Path()
+                if not isfile(p) then return end
+                local d = HttpService:JSONDecode(readfile(p))
+                if type(d) ~= "table" then return end
+                if type(d.auto) == "boolean" then self.MediaPrefs.Autoplay = d.auto end
+                if d.fmt == "webm" or d.fmt == "mp4" then self.MediaPrefs.Format = d.fmt end
+            end)
+        end
+        return self.MediaPrefs
+    end
+    function Lib:SaveMediaPrefs()
+        if not FsOk() then return end
+        tick = tick + 1
+        local t = tick
+        task.delay(0.5, function()
+            if t ~= tick then return end
+            pcall(function()
+                if not isfolder(Lib.ConfigFolder) then makefolder(Lib.ConfigFolder) end
+                writefile(Path(), HttpService:JSONEncode({ auto = Lib.MediaPrefs.Autoplay, fmt = Lib.MediaPrefs.Format }))
+            end)
+        end)
+    end
+end
+
+-- ==================== saved animated art ====================
+Lib.Anim = {}
+do
+    local loaded, tick = false, 0
+    local function Path() return Lib.ConfigFolder .. "/animart.json" end
+    function Lib:LoadAnim()
+        if loaded then return self.Anim end
+        loaded = true
+        if FsOk() then
+            pcall(function()
+                local p = Path()
+                if not isfile(p) then return end
+                local d = HttpService:JSONDecode(readfile(p))
+                if type(d) ~= "table" then return end
+                for k in pairs(KINDS) do
+                    local e = d[k]
+                    if type(e) == "table" and type(e.file) == "string" and #e.file < 200 and isfile(e.file) then
+                        self.Anim[k] = { v = type(e.v) == "string" and e.v or "", file = e.file }
+                    end
+                end
+            end)
+        end
+        return self.Anim
+    end
+    function Lib:SaveAnim()
+        if not FsOk() then return end
+        tick = tick + 1
+        local t = tick
+        task.delay(0.5, function()
+            if t ~= tick then return end
+            pcall(function()
+                if not isfolder(Lib.ConfigFolder) then makefolder(Lib.ConfigFolder) end
+                writefile(Path(), HttpService:JSONEncode(Lib.Anim))
+            end)
+        end)
+    end
+end
+
+function Lib:ClearMediaCache()
+    local n = 0
+    if not (FsOk() and type(listfiles) == "function" and type(delfile) == "function") then return 0 end
+    pcall(function()
+        local dir = self.ConfigFolder .. "/cache"
+        if not isfolder(dir) then return end
+        local used = {}
+        for _, e in pairs(self:LoadAnim()) do used[tostring(e.file):match("([^/\\]+)$") or ""] = true end
+        for _, f in ipairs(listfiles(dir)) do
+            local name = tostring(f):match("([^/\\]+)$") or ""
+            if (name:find("^vid_") or name:find("^mt_")) and not used[name] then
+                if pcall(delfile, f) then n = n + 1 end
+            end
+        end
+    end)
+    return n
+end
+
+-- ==================== GIF search (worker /gifs) ====================
+-- returns list of { k = "gif", v = videoUrl, thumb, w, h, title }, more
+function Lib:_GifFind(q, S)
+    q = Trim(q or "")
+    S = S or {}
+    -- a pasted link
+    local direct = q:match("^https://%S+$")
+    if direct then
+        local u = CleanUrl(direct)
+        local h = HostOf(u)
+        if h and (h == "giphy.com" or h:sub(-10) == ".giphy.com") then
+            local path = u:match("^https://[^/]+/(.+)$") or ""
+            local last = path:match("([^/]+)$") or ""
+            local id
+            if path:find("^gifs/") or path:find("^embed/") then id = last:match("%-([%w]+)$") or last
+            elseif path:find("^media/") then id = path:match("^media/([%w]+)") end
+            if id and id ~= "" then u = "https://media.giphy.com/media/" .. id .. "/giphy.mp4" end
+        end
+        local l = u:lower()
+        if SafeUrl(u) and (l:find("%.mp4") or l:find("%.webm")) then
+            S.more = false
+            return { { k = "gif", v = u, w = 0, h = 0, title = "Pasted link" } }, false
+        end
+    end
+    local chat = self.ChatObj
+    if not (chat and chat.Request and chat.Config and chat.Config.Url and not chat.Blocked) then S.more = false return {}, false end
+    local d = Decode(chat:_Do("/gifs", { q = q, pos = S.wpos or "", fmt = self:LoadMediaPrefs().Format }))
+    local out, seen = {}, {}
+    if d and d.ok and type(d.results) == "table" then
+        for _, r in ipairs(d.results) do
+            local v = type(r.v) == "string" and CleanUrl(r.v) or nil
+            if v and SafeUrl(v) and not seen[v] then
+                seen[v] = true
+                local t = type(r.thumb) == "string" and r.thumb ~= "" and CleanUrl(r.thumb) or nil
+                if t and not SafeUrl(t) then t = nil end
+                out[#out + 1] = { k = "gif", v = v, thumb = t, w = tonumber(r.w), h = tonumber(r.h),
+                    title = (type(r.title) == "string" and r.title ~= "") and r.title or nil }
+            end
+        end
+    end
+    S.wpos = (d and type(d.next) == "string") and d.next or ""
+    S.more = S.wpos ~= "" and #out > 0
+    return out, S.more
+end
+
+local function ImgThumb(chat, r, cb)
+    if not HasAssets() then return end
+    task.spawn(function()
+        pcall(function() CachePath("x", "image/png") end)
+        local base = Lib.ConfigFolder .. "/cache/th_" .. tostring(r.id or H32(tostring(r.thumb or r.url)))
+        local asset
+        for _, ext in ipairs({ ".jpg", ".png", ".bmp" }) do
+            local ok, ex = pcall(isfile, base .. ext)
+            if ok and ex then asset = CustomAsset(base .. ext) break end
+        end
+        if not asset then
+            local res = chat:_Do("/thumb", { u = r.thumb or r.url })
+            if res and res.StatusCode == 200 and type(res.Body) == "string" and #res.Body > 64 and res.Body:sub(1, 1) ~= "{" then
+                local ext = ThumbExt(res.Body)
+                if ext and pcall(writefile, base .. ext, res.Body) then asset = CustomAsset(base .. ext) end
+            end
+        end
+        if asset then Safe(cb, asset) end
+    end)
+end
+
+-- ==================== playable GIF cards in chat ====================
+local Cards = {}
+
+local function CardErr(c)
+    c.err = true
+    pcall(function()
+        if c.cg then c.cg.Visible = false end
+        c.play.Visible = false
+        c.msg.Visible = true
+        if not c.thumb.Visible then c.holder.Text = "" end
+    end)
+end
+
+local function CardLoad(c)
+    if c.loading or c.loaded or c.err then return end
+    if not (c.vf and HasAssets()) then CardErr(c) return end
+    c.loading = true
+    Lib:MediaFile(c.url, function(path)
+        c.loading = false
+        if not c.holder.Parent then return end
+        local a = path and CustomAsset(path)
+        if not a then CardErr(c) return end
+        c.vf.Video = a
+        c.loaded = true
+        task.spawn(function()
+            local t0 = os.clock()
+            while c.holder.Parent and not c.vf.IsLoaded and os.clock() - t0 < 10 do task.wait(0.2) end
+            if c.holder.Parent and not c.vf.IsLoaded then CardErr(c) end
+        end)
+    end)
+end
+
+local function CardPlay(c, on)
+    c.playing = on
+    if not c.vf or c.err then return end
+    if on then
+        CardLoad(c)
+        if c.loaded then
+            c.cg.Visible = true
+            c.vf.Playing = true
+            c.play.Visible = false
+        end
+    else
+        if c.vf.Playing then c.vf.Playing = false end
+        c.cg.Visible = false
+        c.play.Visible = true
+    end
+end
+
+function Lib:_MediaTick()
+    local vis = {}
+    for i = #Cards, 1, -1 do
+        local c = Cards[i]
+        if not c.holder.Parent then
+            table.remove(Cards, i)
+        elseif not c.err and Vis(c.holder) and InView(c.holder) then
+            vis[#vis + 1] = c
+        end
+    end
+    table.sort(vis, function(a, b) return a.holder.AbsolutePosition.Y > b.holder.AbsolutePosition.Y end)
+    local want, n = {}, 0
+    local auto = self:LoadMediaPrefs().Autoplay
+    for _, c in ipairs(vis) do
+        if c.manual == true then want[c] = true
+        elseif c.manual == nil and auto and n < MAXPLAY then want[c] = true n = n + 1 end
+    end
+    for _, c in ipairs(Cards) do CardPlay(c, want[c] == true) end
+end
+
+function Chat:_MediaCard(parent, e, dw, dh, order)
+    local holder = New("TextButton", { Name = "MediaCard", Text = "GIF", TextSize = 12, Size = UDim2.fromOffset(dw, dh), LayoutOrder = order or 3,
+        BackgroundTransparency = 0, ClipsDescendants = true, Theme = { BackgroundColor3 = "Bg", TextColor3 = "Dim" }, Parent = parent })
+    Corner(holder, 8)
+    local c = { holder = holder, url = e.v }
+    c.thumb = New("ImageLabel", { Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, Visible = false, ZIndex = 2, Parent = holder })
+    Corner(c.thumb, 8)
+    pcall(function()
+        local cg = Instance.new("CanvasGroup")
+        cg.Name, cg.BackgroundTransparency, cg.BorderSizePixel, cg.Visible, cg.ZIndex = "VideoLayer", 1, 0, false, 3
+        cg.Size = UDim2.fromScale(1, 1)
+        cg.Parent = holder
+        local cr = Instance.new("UICorner")
+        cr.CornerRadius = UDim.new(0, 8)
+        cr.Parent = cg
+        local vf = Instance.new("VideoFrame")
+        vf.BackgroundTransparency, vf.BorderSizePixel, vf.Size, vf.Looped, vf.Volume = 1, 0, UDim2.fromScale(1, 1), true, 0
+        vf.Parent = cg
+        c.cg, c.vf = cg, vf
+    end)
+    c.play = New("Frame", { Size = UDim2.fromOffset(34, 34), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        BackgroundTransparency = 0.35, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 5, Parent = holder })
+    Corner(c.play, 17)
+    New("TextLabel", { Text = "▶", TextSize = 14, Size = UDim2.fromScale(1, 1), TextColor3 = WHITE, ZIndex = 6, Parent = c.play })
+    local tag = New("TextLabel", { Text = "GIF", Font = Lib.FontBold, TextSize = 9, Size = UDim2.fromOffset(24, 12), AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 4, 1, -4), BackgroundTransparency = 0.2, TextColor3 = WHITE, BackgroundColor3 = Lib.Theme.Accent, ZIndex = 6, Parent = holder })
+    Corner(tag, 3)
+    c.msg = New("TextLabel", { Text = "Can't play here · tap to copy link", TextSize = 10, Size = UDim2.new(1, -8, 0, 14), AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 4, 1, -4), Visible = false, BackgroundTransparency = 0.3, BackgroundColor3 = Color3.new(0, 0, 0), TextColor3 = WHITE, ZIndex = 7, Parent = holder })
+    Corner(c.msg, 3)
+    holder.Activated:Connect(function()
+        if c.err then Copy(tostring(e.v), "GIF link") return end
+        c.manual = not c.playing
+        pcall(Lib._MediaTick, Lib)
+    end)
+    Cards[#Cards + 1] = c
+    if not (c.vf and HasAssets()) then CardErr(c) end
+    Lib:MediaThumb(self, e.thumb or e.v, function(a)
+        if c.thumb.Parent then c.thumb.Image, c.thumb.Visible, holder.Text = a, true, "" end
+    end)
+    return holder, c
+end
+
+-- ==================== animated art layers (video on top of an image) ====================
+local Layers = {}
+
+function Lib:_P83Paint(kind, L)
+    local host = L.host
+    if not (host and host.Parent) then return end
+    local A = self:LoadAnim()[kind]
+    local asset = A and A.file and CustomAsset(A.file)
+    if not asset then
+        if L.cg then L.cg:Destroy() L.cg, L.vf, L.cr, L.asset = nil, nil, nil, nil end
+        return
+    end
+    if not (L.cg and L.cg.Parent) then
+        local ok = pcall(function()
+            local cg = Instance.new("CanvasGroup")
+            cg.Name, cg.BackgroundTransparency, cg.BorderSizePixel, cg.Active = "AnimLayer", 1, 0, false
+            cg.Size = UDim2.fromScale(1, 1)
+            cg.ZIndex = L.o.under and 0 or (kind == "banner" and host.ZIndex + 2 or host.ZIndex)
+            cg.Parent = host
+            local cr = Instance.new("UICorner")
+            cr.Parent = cg
+            local vf = Instance.new("VideoFrame")
+            vf.Name, vf.BackgroundTransparency, vf.BorderSizePixel = "Anim", 1, 0
+            vf.Size, vf.Looped, vf.Volume = UDim2.fromScale(1, 1), true, 0
+            vf.Parent = cg
+            L.cg, L.vf, L.cr = cg, vf, cr
+        end)
+        if not ok then return end
+    end
+    if L.asset ~= asset then
+        L.asset = asset
+        L.vf.Video = asset
+    end
+    L.vf.Playing = true
+end
+
+function Lib:_P83Mount(kind, host, o)
+    if not host then return nil end
+    local list = Layers[kind]
+    if not list then list = {} Layers[kind] = list end
+    for i = #list, 1, -1 do
+        if not (list[i].host and list[i].host.Parent) then table.remove(list, i) end
+    end
+    for _, L in ipairs(list) do if L.host == host then return L end end
+    local L = { host = host, o = o or {} }
+    list[#list + 1] = L
+    pcall(self._P83Paint, self, kind, L)
+    return L
+end
+
+function Lib:_P83Stats()
+    local S = self._animStats
+    if not S then return end
+    local A = self:LoadAnim()
+    for k, st in pairs(S) do
+        pcall(function() st:SetValue(A[k] and "Animated (GIF)" or "Still / default", A[k] and Lib.Theme.Good or nil) end)
+    end
+end
+
+function Lib:_P83ChatBgFix()
+    local c = self.ChatObj
+    if not (c and c.List and c.List.Parent) then return end
+    if self:LoadAnim().chat then
+        c.List.BackgroundTransparency = 0.45
+        if c._sb then c._sb.card.BackgroundTransparency = 0.45 end
+    else
+        pcall(self.ApplyChatBg, self)
+    end
+end
+
+function Lib:_P83Sync(kind)
+    for _, L in ipairs(Layers[kind] or {}) do pcall(self._P83Paint, self, kind, L) end
+    if kind == "ui" then
+        if self:LoadAnim().ui then pcall(self._BgGlass, self) else pcall(self.ApplyUiBg, self) end
+    elseif kind == "chat" then
+        self:_P83ChatBgFix()
+    end
+    self:_P83Stats()
+end
+
+function Lib:SetAnim(kind, r, after)
+    if not KINDS[kind] then return end
+    local A = self:LoadAnim()
+    if not r then
+        if A[kind] then A[kind] = nil self:SaveAnim() end
+        self:_P83Sync(kind)
+        return
+    end
+    if not HasAssets() then
+        self:Notify({ Title = "GIF", Text = "Your executor can't load video files, so GIFs can't be used here.", Type = "warn", Duration = 5 })
+        return
+    end
+    self:Notify({ Title = "GIF", Text = "Downloading...", Type = "info", Duration = 2 })
+    self:MediaFile(r.v, function(path)
+        if not path then
+            Lib:Notify({ Title = "GIF", Text = "Couldn't download that GIF. Try the other video format in Media settings.", Type = "error", Duration = 5 })
+            return
+        end
+        A[kind] = { v = r.v, file = path }
+        Lib:SaveAnim()
+        Lib:_P83Sync(kind)
+        Lib:Notify({ Title = "GIF", Text = "Your " .. KINDS[kind] .. " is now animated.", Type = "success", Duration = 3 })
+        if after then Safe(after) end
+    end)
+end
+
+-- one heartbeat: pauses hidden layers, follows corner radius, applies background strength, ticks the chat cards
+do
+    local acc = 0
+    Lib:Connect(RunService.Heartbeat, function(dt)
+        acc = acc + dt
+        if acc < 0.4 then return end
+        acc = 0
+        for kind, list in pairs(Layers) do
+            for _, L in ipairs(list) do
+                if L.cg and L.cg.Parent then
+                    local on = Vis(L.host)
+                    if on and L.o.hide and L.o.hide() then on = false end
+                    L.cg.Visible = on
+                    if L.vf then L.vf.Playing = on end
+                    local hc = L.host:FindFirstChildOfClass("UICorner")
+                    if hc and L.cr then L.cr.CornerRadius = hc.CornerRadius end
+                    if L.o.under then
+                        L.cg.GroupTransparency = 1 - Clamp(Lib.Skin[kind == "ui" and "UiBgT" or "ChatBgT"] or 0.5, 0.05, 1)
+                    end
+                end
+            end
+        end
+        pcall(Lib._MediaTick, Lib)
+    end)
+end
+
+-- ==================== search browser (used by the sub-tab and the pop-up) ====================
+function Chat:_MediaBrowser(parent, o)
+    local chat, z = self, o.Z or 2
+    local st = { tab = o.tab or "gif", q = "", page = 1, gen = 0, S = {} }
+    local top = New("Frame", { Size = UDim2.new(1, 0, 0, H(28)), BackgroundTransparency = 1, ZIndex = z, Parent = parent })
+    local boxF = New("Frame", { Size = UDim2.new(1, -76, 1, 0), BackgroundTransparency = 0, ZIndex = z, Theme = { BackgroundColor3 = "Field" }, Parent = top })
+    Corner(boxF, 5) Stroke(boxF, "Stroke", 1, 0.3)
+    local box = New("TextBox", { Text = "", PlaceholderText = "", PlaceholderColor3 = Lib.Theme.Dim, TextSize = 13, Size = UDim2.new(1, -16, 1, 0),
+        Position = UDim2.fromOffset(8, 0), TextXAlignment = LEFT, ZIndex = z + 1, Parent = boxF })
+    local go = New("TextButton", { Text = "Search", TextSize = 12, Size = UDim2.fromOffset(70, H(28)), AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0),
+        BackgroundTransparency = 0, ZIndex = z, Theme = { BackgroundColor3 = "Accent", TextColor3 = "OnAccent" }, Parent = top })
+    Corner(go, 5)
+    local chipBar = New("Frame", { Size = UDim2.new(1, 0, 0, H(24)), Position = UDim2.fromOffset(0, H(28) + 6), BackgroundTransparency = 1, ZIndex = z, Parent = parent })
+    List(chipBar, 4, Enum.FillDirection.Horizontal)
+    local chips, Run = {}, nil
+    local function Paint()
+        for k, b in pairs(chips) do
+            local on = k == st.tab
+            b.BackgroundColor3 = on and Lib.Theme.Accent or Lib.Theme.Field
+            b.TextColor3 = on and Lib.KnobOn() or Lib.Theme.SubText
+        end
+        box.PlaceholderText = st.tab == "gif" and "Search GIFs, or paste a Tenor / Giphy link..." or "Search images..."
+    end
+    for i, d in ipairs({ { "gif", "GIFs" }, { "img", "Images" } }) do
+        local b = New("TextButton", { Text = d[2], TextSize = 11, AutomaticSize = X, Size = UDim2.fromOffset(0, H(24)), LayoutOrder = i, BackgroundTransparency = 0,
+            ZIndex = z, Parent = chipBar })
+        Corner(b, 12) Pad(b, 12, 0, 12, 0)
+        chips[d[1]] = b
+        b.Activated:Connect(function()
+            st.tab = d[1]
+            Paint()
+            Run(1)
+        end)
+    end
+    local gtop = H(28) + 6 + H(24) + 6
+    local grid = New("ScrollingFrame", { Size = UDim2.new(1, 0, 1, -(gtop + 18)), Position = UDim2.fromOffset(0, gtop), AutomaticCanvasSize = Y, ScrollBarThickness = 3,
+        ZIndex = z, Parent = parent })
+    New("UIGridLayout", { CellSize = UDim2.fromOffset(o.Cell or 88, o.Cell or 88), CellPadding = UDim2.fromOffset(5, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = grid })
+    local status = New("TextLabel", { Text = "", TextSize = 10, Size = UDim2.new(1, 0, 0, 14), AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
+        TextXAlignment = LEFT, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = z, Theme = { TextColor3 = "Dim" }, Parent = parent })
+
+    local function Tile(r, order)
+        local b = New("TextButton", { Text = "", LayoutOrder = order, BackgroundTransparency = 0, ZIndex = z + 1, Theme = { BackgroundColor3 = "Field" }, Parent = grid })
+        Corner(b, 6)
+        local pic = New("ImageLabel", { Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, ZIndex = z + 2, Parent = b })
+        Corner(pic, 6)
+        if r.k == "gif" then
+            local tag = New("TextLabel", { Text = "GIF", Font = Lib.FontBold, TextSize = 9, Size = UDim2.fromOffset(24, 12), AnchorPoint = Vector2.new(1, 1),
+                Position = UDim2.new(1, -3, 1, -3), BackgroundTransparency = 0.2, TextColor3 = WHITE, BackgroundColor3 = Lib.Theme.Accent, ZIndex = z + 3, Parent = b })
+            Corner(tag, 3)
+        end
+        if r.title then Lib:AddTooltip(b, Short(r.title, 60)) end
+        task.spawn(function()
+            task.wait(((order - 1) % 12) * 0.05)
+            if not pic.Parent then return end
+            if r.k == "gif" then
+                Lib:MediaThumb(chat, r.thumb or r.v, function(a) if pic.Parent then pic.Image = a end end)
+            else
+                ImgThumb(chat, r, function(a) if pic.Parent then pic.Image = a end end)
+            end
+        end)
+        b.Activated:Connect(function() o.onPick(r, b) end)
+    end
+
+    Run = function(page)
+        st.gen = st.gen + 1
+        local gen = st.gen
+        st.page = page
+        if page == 1 then
+            st.S = {}
+            for _, c in ipairs(grid:GetChildren()) do if not c:IsA("UIGridLayout") then c:Destroy() end end
+        else
+            local m = grid:FindFirstChild("More")
+            if m then m:Destroy() end
+        end
+        status.Text = "Searching..."
+        local tab, q = st.tab, st.q
+        task.spawn(function()
+            local list, more = {}, false
+            if tab == "gif" then
+                list, more = Lib:_GifFind(q, st.S)
+            elseif q ~= "" then
+                local d = Decode(chat:_Do("/search", { q = q, page = page, gif = "0" }))
+                if gen ~= st.gen or not parent.Parent then return end
+                if not (d and d.ok) then status.Text = (d and d.error) or "Search failed. Is your worker updated?" return end
+                for _, r in ipairs(d.results or {}) do
+                    if not r.gif and not tostring(r.url or ""):lower():find("%.gif%f[%W]") then
+                        list[#list + 1] = { k = "img", id = r.id, url = r.url, thumb = r.thumb, title = r.title }
+                    end
+                end
+                more = d.more and true or false
+            end
+            if gen ~= st.gen or not parent.Parent then return end
+            for i, r in ipairs(list) do Tile(r, (page - 1) * 1000 + i) end
+            if #list == 0 and page == 1 then
+                status.Text = q == "" and "Type something and press Enter." or (tab == "gif" and "No GIFs found (does your worker have /gifs?)." or "No results.")
+            else
+                status.Text = "Click one to choose what to do with it."
+            end
+            if more and #list > 0 then
+                local mb = New("TextButton", { Name = "More", Text = "More results", TextSize = 12, LayoutOrder = page * 1000 + 999, BackgroundTransparency = 0, ZIndex = z + 1,
+                    Theme = { BackgroundColor3 = "Field", TextColor3 = "Accent" }, Parent = grid })
+                Corner(mb, 6)
+                mb.Activated:Connect(function() Run(page + 1) end)
+            end
+        end)
+    end
+    local function Go()
+        st.q = Trim(box.Text)
+        Run(1)
+    end
+    go.Activated:Connect(Go)
+    box.FocusLost:Connect(function(enter) if enter then Go() end end)
+    Paint()
+    if o.autorun ~= false then Run(1) end
+    return { Box = box, Run = Run }
+end
+
+-- ==================== using a result ====================
+function Chat:_MediaUse(kind, r, after)
+    if kind == "send" then
+        if r.k == "gif" then
+            if not SafeUrl(r.v) then Lib:Notify({ Title = "GIF", Text = "That link isn't allowed.", Type = "error" }) return end
+            local w = (r.w and r.w > 0) and math.floor(r.w) or 320
+            local h = (r.h and r.h > 0) and math.floor(r.h) or 240
+            self:_SendRaw(string.format("[gif|%s|%d|%d]", r.v, w, h))
+        else
+            self:SendImage({ url = r.url, fallback = r.thumb })
+        end
+        return
+    end
+    if r.k == "gif" then
+        Lib:SetAnim(kind, r, after)
+        return
+    end
+    Lib:SetAnim(kind, nil) -- a still image replaces any animation in that spot
+    if kind == "pfp" or kind == "banner" then
+        self:_SetArt({ kind = kind, after = after }, { url = r.url, fallback = r.thumb })
+    else
+        Lib:Notify({ Title = "Background", Text = "Downloading...", Type = "info", Duration = 2 })
+        self:_FetchBg({ url = r.url, fallback = r.thumb }, function(path)
+            if not path then
+                Lib:Notify({ Title = "Background", Text = "Couldn't download that image. Try another.", Type = "error", Duration = 5 })
+                return
+            end
+            Lib:SetBg(kind, "file:" .. path)
+            Lib:Notify({ Title = "Background", Text = (kind == "chat" and "Chat" or "Menu") .. " background applied.", Type = "success", Duration = 2.5 })
+            if after then Safe(after) end
+        end)
+    end
+end
+
+function Chat:_MediaMenu(r, anchor)
+    local function Use(kind) return function() self:_MediaUse(kind, r) end end
+    local items = {
+        { Text = "Use as profile picture", Callback = Use("pfp") },
+        { Text = "Use as banner", Callback = Use("banner") },
+        { Text = "Use as menu background", Callback = Use("ui") },
+        { Text = "Use as chat background", Callback = Use("chat") },
+        { Text = "Send in chat", Callback = Use("send") },
+    }
+    local link = r.k == "gif" and r.v or r.url
+    if link and type(setclipboard) == "function" then
+        items[#items + 1] = { Text = "Copy link", Callback = function() Copy(tostring(link), "Link copied") end }
+    end
+    self:Menu(items, anchor)
+end
+
+function Chat:MediaModal(mode, tab, after)
+    local Z, W, HH = 100, 520, 560
+    local titles = { send = "Send a GIF or image", pfp = "Profile picture", banner = "Banner", ui = "Menu background", chat = "Chat background" }
+    local dim = New("TextButton", { Name = "MediaModal", Text = "", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.5, BackgroundColor3 = Color3.new(0, 0, 0),
+        ZIndex = Z, Parent = Lib.Overlay })
+    local card = Sink(New("Frame", { Size = UDim2.fromOffset(W, HH), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), ZIndex = Z + 1,
+        Theme = { BackgroundColor3 = "Bg" }, Parent = dim }))
+    Corner(card, 10) Stroke(card)
+    local vp = Lib.Overlay.AbsoluteSize
+    New("UIScale", { Scale = (vp.X > 0 and vp.Y > 0) and math.min(1, vp.X / (W + 20), vp.Y / (HH + 20)) or 1, Parent = card })
+    local function Close() if dim.Parent then dim:Destroy() end end
+    dim.Activated:Connect(Close)
+    New("TextLabel", { Text = titles[mode] or "GIFs & images", Font = Lib.FontBold, TextSize = 15, Size = UDim2.new(1, -80, 0, 30), Position = UDim2.fromOffset(14, 0),
+        TextXAlignment = LEFT, ZIndex = Z + 2, Parent = card })
+    local cb = New("TextButton", { Text = "Close", TextSize = 12, Size = UDim2.fromOffset(56, 22), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 4),
+        BackgroundTransparency = 0, ZIndex = Z + 2, Theme = { BackgroundColor3 = "Field", TextColor3 = "Text" }, Parent = card })
+    Corner(cb, 5)
+    cb.Activated:Connect(Close)
+    local holder = New("Frame", { Size = UDim2.new(1, -24, 1, -50), Position = UDim2.fromOffset(12, 38), BackgroundTransparency = 1, ZIndex = Z + 2, Parent = card })
+    local b = self:_MediaBrowser(holder, { Z = Z + 3, tab = tab or "gif", Cell = 104, onPick = function(r)
+        Close()
+        self:_MediaUse(mode, r, after)
+    end })
+    if not Lib.Touch then task.defer(function() if b.Box.Parent then b.Box:CaptureFocus() end end) end
+end
+
+-- ==================== chat: + menu, image button, GIF messages ====================
+function Chat:_PlusMenu(anchor)
+    local sec = {
+        { Text = "GIFs...", Icon = "film", Cb = function() self:MediaModal("send", "gif") end },
+        { Text = "Images...", Icon = "image", Cb = function() self:MediaModal("send", "img") end },
+        { Text = "Share Code...", Icon = "code", Cb = function() self:CodeComposer() end },
+        { Text = "Share My Server", Icon = "gamepad-2", Cb = function() self:ShareServer() end },
+        { Text = "Share Config...", Icon = "share-2", Cb = function() self:ConfigShareMenu(anchor) end },
+    }
+    local r = self.Room
+    if type(r) == "string" and (r:sub(1, 3) == "dm:" or r:sub(1, 4) == "grp:") then
+        sec[#sec + 1] = { Text = "Create Poll...", Icon = "bar-chart-3", Cb = function() self:PollComposer() end }
+    end
+    self:_PopMenu({ Sections = { sec } }, anchor)
+end
+
+P.PickSearch = Chat.PickSearch
+function Chat:PickSearch()
+    if not (self._artPick or self._bgPick or self._iconPick) then
+        self:MediaModal("send", "gif")
+        return
+    end
+    return P.PickSearch(self)
+end
+
+P.LoadPreview = Chat.LoadPreview
+function Chat:LoadPreview(parent, url, order)
+    local l = tostring(url):lower()
+    if HostOk(url) and (l:find("%.webm") or l:find("%.mp4") or l:find("%.gif")) then return end
+    return P.LoadPreview(self, parent, url, order)
+end
+
+P.AddMessage = Chat.AddMessage
+function Chat:AddMessage(msg)
+    local last = self.Items[#self.Items]
+    local res = P.AddMessage(self, msg)
+    local item = self.Items[#self.Items]
+    local meta = item and item ~= last and self.Meta[item]
+    if meta and meta.msg == msg and not meta.isCard then
+        local g = ParseGif(meta.txt)
+        if g then
+            pcall(function()
+                meta.isCard = true
+                meta.body.Visible = false
+                local col = item:FindFirstChild("Col")
+                local bubble = col and col:FindFirstChild("Bubble")
+                if not bubble then return end
+                local maxW = math.max(math.min(self:_ColWidth() - 24, 280), 120)
+                local gw, gh = g.w > 0 and g.w or 320, g.h > 0 and g.h or 240
+                local sc = math.min(maxW / gw, 200 / gh, 1.6)
+                local dw, dh = math.max(80, math.floor(gw * sc)), math.max(60, math.floor(gh * sc))
+                self:_MediaCard(bubble, g, dw, dh, 3)
+                self:_WidenItem(item)
+            end)
+        end
+    end
+    return res
+end
+
+-- ==================== profile picture / banner / background menus get the GIF entries ====================
+local function WithExtra(self, extra, run)
+    self.Menu = function(s, items, anchor)
+        self.Menu = nil
+        extra(items)
+        return Chat.Menu(s, items, anchor)
+    end
+    local ok, err = pcall(run)
+    self.Menu = nil
+    if not ok then error(err, 0) end
+end
+
+P.ChooseArt = Chat.ChooseArt
+function Chat:ChooseArt(kind, anchor, after)
+    WithExtra(self, function(items)
+        table.insert(items, 1, { Text = "Search GIFs & images...", Callback = function() self:MediaModal(kind, "gif", after) end })
+        if Lib:LoadAnim()[kind] then
+            items[#items + 1] = { Text = "Remove animation", Danger = true, Callback = function() Lib:SetAnim(kind, nil) if after then Safe(after) end end }
+        end
+    end, function() P.ChooseArt(self, kind, anchor, after) end)
+end
+
+P.ChooseBg = Chat.ChooseBg
+function Chat:ChooseBg(target, anchor, after)
+    WithExtra(self, function(items)
+        table.insert(items, 1, { Text = "Search GIFs & images...", Callback = function() self:MediaModal(target, "gif", after) end })
+        if Lib:LoadAnim()[target] then
+            items[#items + 1] = { Text = "Remove animation", Danger = true, Callback = function() Lib:SetAnim(target, nil) if after then Safe(after) end end }
+        end
+    end, function() P.ChooseBg(self, target, anchor, after) end)
+end
+
+-- ==================== mount the layers where your picture / banner / backgrounds are drawn ====================
+P.UpdateUserPanel = Chat._UpdateUserPanel
+function Chat:_UpdateUserPanel()
+    P.UpdateUserPanel(self)
+    pcall(function()
+        local u = self._up
+        local av = u and u.name and u.name.Parent and u.name.Parent:FindFirstChildWhichIsA("ImageLabel")
+        if av then Lib:_P83Mount("pfp", av, {}) end
+    end)
+end
+
+P.ApplyMyArt = Chat._ApplyMyArt
+function Chat:_ApplyMyArt(item)
+    P.ApplyMyArt(self, item)
+    pcall(function()
+        local av = item and item:FindFirstChild("Avatar")
+        if av and av:IsA("ImageButton") and av.Active then Lib:_P83Mount("pfp", av, {}) end
+    end)
+end
+
+P.ProfilePreview = Chat._ProfilePreview
+function Chat:_ProfilePreview(parent, order)
+    local card = P.ProfilePreview(self, parent, order)
+    pcall(function()
+        for _, c in ipairs(card:GetChildren()) do
+            if c:IsA("ImageLabel") and c.Size == UDim2.fromOffset(76, 76) then Lib:_P83Mount("pfp", c, {})
+            elseif c:IsA("Frame") and c.Position == UDim2.fromOffset(8, 8) then Lib:_P83Mount("banner", c, {}) end
+        end
+    end)
+    return card
+end
+
+P.ShowProfile = Chat.ShowProfile
+function Chat:ShowProfile(u)
+    local before = {}
+    for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
+    P.ShowProfile(self, u)
+    pcall(function()
+        if tonumber(type(u) == "table" and u.uid) ~= LocalPlayer.UserId then return end
+        local dim
+        for _, c in ipairs(Lib.Overlay:GetChildren()) do
+            if not before[c] and c:IsA("TextButton") then dim = c end
+        end
+        local card = dim and dim:FindFirstChildWhichIsA("Frame")
+        if not card then return end
+        local head, holder
+        for _, c in ipairs(card:GetChildren()) do
+            if c:IsA("Frame") then
+                if c.Name == "Banner" then holder = c elseif c.LayoutOrder == 1 then head = c end
+            end
+        end
+        local pic = head and head:FindFirstChildWhichIsA("ImageLabel")
+        if pic then Lib:_P83Mount("pfp", pic, {}) end
+        local fill = holder and holder:FindFirstChildWhichIsA("Frame")
+        if fill then
+            fill.ClipsDescendants = true
+            Lib:_P83Mount("banner", fill, {})
+        end
+    end)
+end
+
+P.ApplyChatBg = Lib.ApplyChatBg
+function Lib:ApplyChatBg()
+    P.ApplyChatBg(self)
+    local c = self.ChatObj
+    if c and c.List and self:LoadAnim().chat then
+        c.List.BackgroundTransparency = 0.45
+        if c._sb then c._sb.card.BackgroundTransparency = 0.45 end
+    end
+end
+
+P.BuildBuiltins = Window.BuildBuiltins
+function Window:BuildBuiltins()
+    P.BuildBuiltins(self)
+    pcall(function()
+        Lib:LoadAnim()
+        Lib:LoadMediaPrefs()
+        Lib:_P83Mount("ui", self.Main, { under = true })
+        if Lib.Anim.ui then pcall(Lib._BgGlass, Lib) end
+        if self.Avatar then Lib:_P83Mount("pfp", self.Avatar, { hide = function() return self.NameHidden end }) end
+    end)
+end
+
+P.CreateChat = Lib.CreateChat
+function Lib:CreateChat(cfg)
+    local chat = P.CreateChat(self, cfg)
+    if chat and not chat._p83 then
+        chat._p83 = true
+        pcall(function()
+            Lib:LoadAnim()
+            Lib:LoadMediaPrefs()
+            Lib:_P83Mount("chat", chat.Frame, { under = true })
+            Lib:_P83ChatBgFix()
+            Lib:_P83Mount("pfp", chat._up and chat._up.name and chat._up.name.Parent and chat._up.name.Parent:FindFirstChildWhichIsA("ImageLabel"), {})
+        end)
+    end
+    return chat
+end
+
+-- ==================== the Media sub-tab (Profile tab) ====================
+function Lib:_P83BuildSub(w)
+    local dst = w.ProfileTab
+    if not dst then return end
+    local sub = dst:AddSubTab("Media")
+    pcall(function() sub.Pill.LayoutOrder = 98 end) -- before "Server"
+    local gb = sub:AddLeftGroupbox("GIF & image search", { Icon = "film" })
+    local row = gb:_Row(440)
+    local wait = New("TextLabel", { Text = "Waiting for chat to connect...", TextSize = 12, Size = UDim2.fromScale(1, 1), Theme = { TextColor3 = "Dim" }, Parent = row })
+    task.spawn(function()
+        local t0 = os.clock()
+        while not Lib.Unloaded and not Lib.ChatObj and os.clock() - t0 < 30 do task.wait(0.5) end
+        local c = Lib.ChatObj
+        if not (c and row.Parent) then
+            if wait.Parent then wait.Text = "Chat isn't available, so search can't run." end
+            return
+        end
+        wait:Destroy()
+        c:_MediaBrowser(row, { Z = 2, tab = "gif", Cell = 84, autorun = false, onPick = function(r, b) c:_MediaMenu(r, b) end })
+    end)
+
+    local ap = sub:AddRightGroupbox("Animated profile", { Icon = "sparkles" })
+    ap:AddLabel("Search on the left, click a result and choose where it goes. GIFs play as small videos, so your executor needs video file support.")
+    Lib._animStats = {}
+    for _, k in ipairs({ "pfp", "banner", "ui", "chat" }) do
+        local label = KINDS[k]:sub(1, 1):upper() .. KINDS[k]:sub(2)
+        Lib._animStats[k] = ap:AddStat(nil, { Text = label, Default = "Still / default" })
+    end
+    Lib:_P83Stats()
+    ap:AddButtonRow({
+        { Text = "Remove GIF picture", Func = function() Lib:SetAnim("pfp", nil) end },
+        { Text = "Remove GIF banner", Func = function() Lib:SetAnim("banner", nil) end },
+    })
+    ap:AddButtonRow({
+        { Text = "Remove GIF menu bg", Func = function() Lib:SetAnim("ui", nil) end },
+        { Text = "Remove GIF chat bg", Func = function() Lib:SetAnim("chat", nil) end },
+    })
+    local M = Lib:LoadMediaPrefs()
+    ap:AddDivider("Chat GIFs")
+    ap:AddToggle("MediaAutoplay", { Text = "Autoplay GIFs in chat", Default = M.Autoplay, IgnoreConfig = true,
+        Callback = function(v) M.Autoplay = v and true or false Lib:SaveMediaPrefs() pcall(Lib._MediaTick, Lib) end })
+    ap:AddSegmented("MediaFormat", { Text = "Video format", Values = { "webm", "mp4" }, Default = (M.Format == "mp4") and 2 or 1, IgnoreConfig = true,
+        Callback = function(v) M.Format = v Lib:SaveMediaPrefs() end })
+    ap:AddButton({ Text = "Clear GIF cache", Icon = "trash-2", Func = function()
+        local n = Lib:ClearMediaCache()
+        Lib:Notify({ Title = "Media", Text = "Removed " .. n .. " cached files.", Type = "success", Duration = 2.5 })
+    end })
+end
+
+P.BuildSettingsTab = Lib.BuildSettingsTab
+function Lib:BuildSettingsTab(window)
+    local tab = P.BuildSettingsTab(self, window)
+    local w = window or self.MainWindow
+    if w and not w._p83 then
+        w._p83 = true
+        pcall(Lib._P83BuildSub, Lib, w)
+    end
+    return tab
+end
+
+end
+-- ===================== end patch 8.3 =====================
+
+-- ===================== Aether patch 8.4 (favorites + GIF search fallback) =====================
+do
+local P = {}
+Lib.Version = "8.4.0"
+local FAV_MAX, PER = 300, 24
+local TENOR1_KEY, GIPHY_BETA = "LIVDSRZULELA", "dc6zaTOxFJmzC"
+
+-- ---------- helpers ----------
+local function H32(s)
+    local h = 5381
+    for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
+    return string.format("%08x", h)
+end
+local function HostOf(u)
+    local h = tostring(u):match("^https://([^/%?#:]+)")
+    return h and h:lower() or nil
+end
+local function HostOk(u)
+    local h = HostOf(u)
+    if not h or not h:match("^[%w%.%-]+$") then return false end
+    for _, s in ipairs(Lib.MediaHosts or { "tenor.com", "giphy.com" }) do
+        if h == s or h:sub(-(#s + 1)) == "." .. s then return true end
+    end
+    return false
+end
+local function SafeUrl(u)
+    u = tostring(u or "")
+    if #u < 12 or #u > 220 then return false end
+    if u:find("[%s%[%]|<>'\"\\%c]") then return false end
+    return HostOk(u)
+end
+local function CleanUrl(u)
+    u = Trim(tostring(u or ""))
+    local h = HostOf(u)
+    if h and (h == "giphy.com" or h:sub(-10) == ".giphy.com") then u = u:match("^[^%?#]+") or u end
+    return u
+end
+local function HasAssets() return FsOk() and ((getcustomasset or getsynasset) ~= nil) end
+local function ParseGif(txt)
+    txt = Trim(tostring(txt or ""))
+    local u, w, h = txt:match("^%[gif|([^|%]]+)|(%d+)|(%d+)%]$")
+    if not u or not SafeUrl(u) then return nil end
+    return { v = u, w = tonumber(w) or 0, h = tonumber(h) or 0 }
+end
+-- giphy mp4 -> still frame (a gif the relay can turn into a png)
+local function StillFor(v)
+    local h = HostOf(v or "")
+    if h and (h == "giphy.com" or h:sub(-10) == ".giphy.com") and tostring(v):lower():find("%.mp4$") then
+        local s = (tostring(v):gsub("%.mp4$", "_s.gif"))
+        if SafeUrl(s) then return s end
+    end
+    return nil
+end
+
+-- ---------- optional API keys ----------
+Lib.GifKeys = { Giphy = "", Tenor = "" }
+local function KeyPath() return Lib.ConfigFolder .. "/gifkeys.json" end
+function Lib:LoadGifKeys()
+    if self._gk84 then return self.GifKeys end
+    self._gk84 = true
+    local function Take(d)
+        if type(d) ~= "table" then return end
+        for _, k in ipairs({ "Giphy", "Tenor" }) do
+            local v = d[k]
+            if type(v) == "string" and #v >= 8 and #v <= 80 and v:match("^[%w_%-]+$") then self.GifKeys[k] = v end
+        end
+    end
+    pcall(function() Take(getgenv and getgenv().AetherGifKeys) end)
+    if FsOk() then
+        pcall(function()
+            local p = KeyPath()
+            if isfile(p) then Take(HttpService:JSONDecode(readfile(p))) end
+        end)
+    end
+    return self.GifKeys
+end
+function Lib:SaveGifKeys()
+    if not FsOk() then return end
+    pcall(function()
+        if not isfolder(self.ConfigFolder) then makefolder(self.ConfigFolder) end
+        writefile(KeyPath(), HttpService:JSONEncode(self.GifKeys))
+    end)
+end
+
+-- ---------- favorites storage ----------
+Lib.Favs = nil
+local favTick = 0
+local function FavPath() return Lib.ConfigFolder .. "/favorites.json" end
+local function FKey(r) return r.k == "gif" and ("g|" .. tostring(r.v)) or ("i|" .. tostring(r.url)) end
+
+function Lib:LoadFavs()
+    if self.Favs then return self.Favs end
+    self.Favs = {}
+    if FsOk() then
+        pcall(function()
+            local p = FavPath()
+            if not isfile(p) then return end
+            local d = HttpService:JSONDecode(readfile(p))
+            if type(d) ~= "table" then return end
+            for _, e in ipairs(d) do
+                if type(e) == "table" and #self.Favs < FAV_MAX then
+                    local title = (type(e.title) == "string" and e.title ~= "") and e.title:sub(1, 60) or nil
+                    if e.k == "gif" and type(e.v) == "string" and SafeUrl(e.v) then
+                        local t = (type(e.thumb) == "string" and SafeUrl(e.thumb)) and e.thumb or nil
+                        table.insert(self.Favs, { k = "gif", v = e.v, thumb = t, w = tonumber(e.w) or 0, h = tonumber(e.h) or 0, title = title })
+                    elseif e.k == "img" and type(e.url) == "string" and e.url:match("^https?://") and #e.url <= 800 then
+                        local t = (type(e.thumb) == "string" and e.thumb:match("^https?://") and #e.thumb <= 800) and e.thumb or nil
+                        table.insert(self.Favs, { k = "img", url = e.url, thumb = t, id = type(e.id) == "string" and e.id or nil, title = title })
+                    end
+                end
+            end
+        end)
+    end
+    return self.Favs
+end
+
+function Lib:SaveFavs()
+    if not FsOk() then return end
+    favTick = favTick + 1
+    local t = favTick
+    task.delay(0.5, function()
+        if t ~= favTick then return end
+        pcall(function()
+            if not isfolder(Lib.ConfigFolder) then makefolder(Lib.ConfigFolder) end
+            writefile(FavPath(), HttpService:JSONEncode(Lib:LoadFavs()))
+        end)
+    end)
+end
+
+function Lib:IsFav(r)
+    if not r then return false end
+    local k = FKey(r)
+    for _, e in ipairs(self:LoadFavs()) do if FKey(e) == k then return true end end
+    return false
+end
+
+function Lib:AddFav(r)
+    if not r or self:IsFav(r) then return end
+    local e
+    if r.k == "gif" then
+        if not SafeUrl(r.v) then return end
+        local th = (r.thumb and SafeUrl(r.thumb)) and r.thumb or StillFor(r.v)
+        e = { k = "gif", v = r.v, thumb = th, w = tonumber(r.w) or 0, h = tonumber(r.h) or 0 }
+    else
+        if type(r.url) ~= "string" or #r.url > 800 then return end
+        e = { k = "img", url = r.url, thumb = (type(r.thumb) == "string" and #r.thumb <= 800) and r.thumb or nil, id = r.id and tostring(r.id) or nil }
+    end
+    e.title = (type(r.title) == "string" and r.title ~= "") and r.title:sub(1, 60) or nil
+    local list = self:LoadFavs()
+    table.insert(list, 1, e)
+    while #list > FAV_MAX do table.remove(list) end
+    self:SaveFavs()
+end
+
+function Lib:RemoveFav(r)
+    local k = FKey(r)
+    local list = self:LoadFavs()
+    for i = #list, 1, -1 do
+        if FKey(list[i]) == k then table.remove(list, i) end
+    end
+    self:SaveFavs()
+end
+
+-- ---------- GIF search: worker first, then direct from your client ----------
+local function GRow(v, thumb, w, h, title)
+    v = CleanUrl(v)
+    if not SafeUrl(v) then return nil end
+    thumb = (type(thumb) == "string" and thumb ~= "") and CleanUrl(thumb) or nil
+    if thumb and not SafeUrl(thumb) then thumb = nil end
+    return { k = "gif", v = v, thumb = thumb or StillFor(v), w = tonumber(w), h = tonumber(h),
+        title = (type(title) == "string" and title ~= "") and title or nil }
+end
+
+local function JGet(url)
+    local ok0, body = pcall(Fetch, url)
+    if not ok0 or type(body) ~= "string" or body == "" then return nil, "no answer" end
+    local ok, d = pcall(function() return HttpService:JSONDecode(body) end)
+    if ok and type(d) == "table" then return d end
+    return nil, "bad answer"
+end
+
+local Prov = {}
+Prov.t2 = { name = "Tenor", run = function(term, fmt, pos)
+    local key = Lib:LoadGifKeys().Tenor
+    if key == "" then return nil, nil, "no Tenor key" end
+    local d, e = JGet("https://tenor.googleapis.com/v2/search?key=" .. key .. "&q=" .. UrlEncode(term) .. "&limit=" .. PER
+        .. "&contentfilter=medium&client_key=aether&media_filter=tinygif,tinywebm,tinymp4" .. (pos ~= "" and ("&pos=" .. UrlEncode(pos)) or ""))
+    if not d then return nil, nil, e end
+    if type(d.results) ~= "table" then return nil, nil, (type(d.error) == "table" and d.error.message) or "no results" end
+    local out = {}
+    for _, r in ipairs(d.results) do
+        local f = r.media_formats or {}
+        local vid = fmt == "mp4" and (f.tinymp4 or f.tinywebm) or (f.tinywebm or f.tinymp4)
+        if vid then
+            local row = GRow(vid.url, f.tinygif and f.tinygif.url, vid.dims and vid.dims[1], vid.dims and vid.dims[2], r.content_description)
+            if row then out[#out + 1] = row end
+        end
+    end
+    return out, (#out > 0 and d.next and tostring(d.next) or "")
+end }
+Prov.gp = { name = "Giphy", run = function(term, fmt, pos)
+    local key = Lib:LoadGifKeys().Giphy
+    if key == "" then key = GIPHY_BETA end
+    local off = math.max(0, tonumber(pos) or 0)
+    local d, e = JGet("https://api.giphy.com/v1/gifs/search?api_key=" .. key .. "&q=" .. UrlEncode(term) .. "&limit=" .. PER .. "&offset=" .. off .. "&rating=g")
+    if not d then return nil, nil, e end
+    if type(d.data) ~= "table" then return nil, nil, (type(d.meta) == "table" and d.meta.msg) or "no results" end
+    local out = {}
+    for _, r in ipairs(d.data) do
+        local im = r.images or {}
+        local src = im.fixed_width or im.fixed_width_small or im.downsized_small
+        local still = im.fixed_width_small_still or im.fixed_width_still
+        if src and src.mp4 then
+            local row = GRow(src.mp4, still and still.url, src.width, src.height, r.title)
+            if row then out[#out + 1] = row end
+        end
+    end
+    local total = type(d.pagination) == "table" and tonumber(d.pagination.total_count) or 0
+    local nxt = off + #d.data
+    return out, (#out > 0 and total > nxt) and tostring(nxt) or ""
+end }
+Prov.t1 = { name = "Tenor v1", run = function(term, fmt, pos)
+    local d, e = JGet("https://g.tenor.com/v1/search?key=" .. TENOR1_KEY .. "&q=" .. UrlEncode(term) .. "&limit=" .. PER
+        .. "&contentfilter=medium&media_filter=basic" .. (pos ~= "" and ("&pos=" .. UrlEncode(pos)) or ""))
+    if not d then return nil, nil, e end
+    if type(d.results) ~= "table" then return nil, nil, tostring(d.error or "no results") end
+    local out = {}
+    for _, r in ipairs(d.results) do
+        local m = (type(r.media) == "table" and r.media[1]) or {}
+        local vid = fmt == "mp4" and (m.tinymp4 or m.tinywebm) or (m.tinywebm or m.tinymp4)
+        if vid then
+            local row = GRow(vid.url, m.tinygif and m.tinygif.url, vid.dims and vid.dims[1], vid.dims and vid.dims[2], r.title or r.content_description)
+            if row then out[#out + 1] = row end
+        end
+    end
+    return out, (#out > 0 and d.next and d.next ~= "0") and tostring(d.next) or ""
+end }
+
+function Lib:_GifFind(q, S)
+    S = S or {}
+    q = Trim(q or "")
+    S.err = nil
+    if q == "" then S.more = false return {}, false end
+
+    -- a pasted tenor / giphy link
+    local direct = q:match("^https://%S+$")
+    if direct then
+        local u = CleanUrl(direct)
+        local h = HostOf(u)
+        if h and (h == "giphy.com" or h:sub(-10) == ".giphy.com") then
+            local path = u:match("^https://[^/]+/(.+)$") or ""
+            local last = path:match("([^/]+)$") or ""
+            local id
+            if path:find("^gifs/") or path:find("^embed/") then id = last:match("%-([%w]+)$") or last
+            elseif path:find("^media/") then id = path:match("^media/([%w]+)") end
+            if id and id ~= "" then u = "https://media.giphy.com/media/" .. id .. "/giphy.mp4" end
+        end
+        local l = u:lower()
+        if SafeUrl(u) and (l:find("%.mp4") or l:find("%.webm")) then
+            S.more = false
+            return { { k = "gif", v = u, thumb = StillFor(u), w = 0, h = 0, title = "Pasted link" } }, false
+        end
+    end
+
+    local fmt = self:LoadMediaPrefs().Format
+    local errs = {}
+
+    if S.src == nil or S.src == "worker" then
+        local chat = self.ChatObj
+        if chat and chat.Request and chat.Config and chat.Config.Url and not chat.Blocked then
+            local d = Decode(chat:_Do("/gifs", { q = q, pos = S.wpos or "", fmt = fmt }))
+            if d and d.ok and type(d.results) == "table" then
+                local out, seen = {}, {}
+                for _, r in ipairs(d.results) do
+                    local row = type(r) == "table" and GRow(r.v, r.thumb, r.w, r.h, r.title) or nil
+                    if row and not seen[row.v] then seen[row.v] = true out[#out + 1] = row end
+                end
+                if #out > 0 then
+                    S.src = "worker"
+                    S.wpos = type(d.next) == "string" and d.next or ""
+                    S.more = S.wpos ~= ""
+                    return out, S.more
+                end
+                errs[#errs + 1] = "Worker: no results"
+            else
+                errs[#errs + 1] = "Worker: " .. Short((d and d.error) or "no answer", 170)
+            end
+        else
+            errs[#errs + 1] = "Worker: chat isn't connected"
+        end
+        if S.src == "worker" then
+            S.more = false
+            S.err = table.concat(errs, "  ·  ")
+            return {}, false
+        end
+    end
+
+    local order = (S.src == "client" and S.cprov) and { S.cprov } or { "t2", "gp", "t1" }
+    for _, id in ipairs(order) do
+        local p = Prov[id]
+        local ok, res, nxt, err = pcall(p.run, q, fmt, S.src == "client" and (S.cpos or "") or "")
+        if not ok then res, err = nil, tostring(res) end
+        if res and #res > 0 then
+            S.src, S.cprov, S.cpos = "client", id, nxt or ""
+            S.more = S.cpos ~= ""
+            return res, S.more
+        end
+        errs[#errs + 1] = p.name .. ": " .. Short(tostring(err or "no results"), 60)
+    end
+    S.more = false
+    S.err = table.concat(errs, "  ·  ") .. "   Tip: add a Giphy key in Profile > Media > GIF search keys."
+    return {}, false
+end
+
+-- ---------- image thumbnails (same cache the old browser used) ----------
+local function ImgThumb(chat, r, cb)
+    if not HasAssets() then return end
+    task.spawn(function()
+        pcall(function() CachePath("x", "image/png") end)
+        local src = r.thumb or r.url
+        local base = Lib.ConfigFolder .. "/cache/th_" .. tostring(r.id or H32(tostring(src)))
+        local asset
+        for _, ext in ipairs({ ".jpg", ".png", ".bmp" }) do
+            local ok, ex = pcall(isfile, base .. ext)
+            if ok and ex then asset = CustomAsset(base .. ext) break end
+        end
+        if not asset then
+            local res = chat:_Do("/thumb", { u = src })
+            if res and res.StatusCode == 200 and type(res.Body) == "string" and #res.Body > 64 and res.Body:sub(1, 1) ~= "{" then
+                local ext = ThumbExt(res.Body)
+                if ext and pcall(writefile, base .. ext, res.Body) then asset = CustomAsset(base .. ext) end
+            end
+        end
+        if asset then Safe(cb, asset) end
+    end)
+end
+
+-- ---------- the browser: GIFs | Images | Favorites ----------
+function Chat:_MediaBrowser(parent, o)
+    local chat, z = self, o.Z or 2
+    local st = { tab = o.tab or "gif", q = "", page = 1, gen = 0, S = {} }
+    local top = New("Frame", { Size = UDim2.new(1, 0, 0, H(28)), BackgroundTransparency = 1, ZIndex = z, Parent = parent })
+    local boxF = New("Frame", { Size = UDim2.new(1, -76, 1, 0), BackgroundTransparency = 0, ZIndex = z, Theme = { BackgroundColor3 = "Field" }, Parent = top })
+    Corner(boxF, 5) Stroke(boxF, "Stroke", 1, 0.3)
+    local box = New("TextBox", { Text = "", PlaceholderText = "", PlaceholderColor3 = Lib.Theme.Dim, TextSize = 13, Size = UDim2.new(1, -16, 1, 0),
+        Position = UDim2.fromOffset(8, 0), TextXAlignment = LEFT, ZIndex = z + 1, Parent = boxF })
+    local go = New("TextButton", { Text = "Search", TextSize = 12, Size = UDim2.fromOffset(70, H(28)), AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0),
+        BackgroundTransparency = 0, ZIndex = z, Theme = { BackgroundColor3 = "Accent", TextColor3 = "OnAccent" }, Parent = top })
+    Corner(go, 5)
+    local chipBar = New("Frame", { Size = UDim2.new(1, 0, 0, H(24)), Position = UDim2.fromOffset(0, H(28) + 6), BackgroundTransparency = 1, ZIndex = z, Parent = parent })
+    List(chipBar, 4, Enum.FillDirection.Horizontal)
+    local chips, Run = {}, nil
+    local function Paint()
+        for k, b in pairs(chips) do
+            local on = k == st.tab
+            b.BackgroundColor3 = on and Lib.Theme.Accent or Lib.Theme.Field
+            b.TextColor3 = on and Lib.KnobOn() or Lib.Theme.SubText
+        end
+        local n = #Lib:LoadFavs()
+        if chips.fav then chips.fav.Text = "★ Favorites" .. (n > 0 and (" (" .. n .. ")") or "") end
+        go.Text = st.tab == "fav" and "Filter" or "Search"
+        box.PlaceholderText = (st.tab == "gif" and "Search GIFs, or paste a Tenor / Giphy link...")
+            or (st.tab == "img" and "Search images...") or "Filter favorites by name..."
+    end
+    for i, d in ipairs({ { "gif", "GIFs" }, { "img", "Images" }, { "fav", "★ Favorites" } }) do
+        local b = New("TextButton", { Text = d[2], TextSize = 11, AutomaticSize = X, Size = UDim2.fromOffset(0, H(24)), LayoutOrder = i, BackgroundTransparency = 0,
+            ZIndex = z, Parent = chipBar })
+        Corner(b, 12) Pad(b, 12, 0, 12, 0)
+        chips[d[1]] = b
+        b.Activated:Connect(function()
+            st.tab = d[1]
+            Paint()
+            Run(1)
+        end)
+    end
+    local gtop = H(28) + 6 + H(24) + 6
+    local grid = New("ScrollingFrame", { Size = UDim2.new(1, 0, 1, -(gtop + 30)), Position = UDim2.fromOffset(0, gtop), AutomaticCanvasSize = Y, ScrollBarThickness = 3,
+        ZIndex = z, Parent = parent })
+    New("UIGridLayout", { CellSize = UDim2.fromOffset(o.Cell or 88, o.Cell or 88), CellPadding = UDim2.fromOffset(5, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = grid })
+    local status = New("TextLabel", { Text = "", TextSize = 10, Size = UDim2.new(1, 0, 0, 26), AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
+        TextXAlignment = LEFT, TextYAlignment = Enum.TextYAlignment.Bottom, TextWrapped = true, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = z,
+        Theme = { TextColor3 = "Dim" }, Parent = parent })
+
+    local function Tile(r, order)
+        local b = New("TextButton", { Text = "", LayoutOrder = order, BackgroundTransparency = 0, ZIndex = z + 1, Theme = { BackgroundColor3 = "Field" }, Parent = grid })
+        Corner(b, 6)
+        local pic = New("ImageLabel", { Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, ZIndex = z + 2, Parent = b })
+        Corner(pic, 6)
+        if r.k == "gif" then
+            local tag = New("TextLabel", { Text = "GIF", Font = Lib.FontBold, TextSize = 9, Size = UDim2.fromOffset(24, 12), AnchorPoint = Vector2.new(1, 1),
+                Position = UDim2.new(1, -3, 1, -3), BackgroundTransparency = 0.2, TextColor3 = WHITE, BackgroundColor3 = Lib.Theme.Accent, ZIndex = z + 3, Parent = b })
+            Corner(tag, 3)
+        end
+        local star = New("TextButton", { Text = "☆", TextSize = 14, Font = Lib.FontBold, TextColor3 = WHITE, Size = UDim2.fromOffset(22, 22), AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, -3, 0, 3), BackgroundTransparency = 0.45, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = z + 4, Parent = b })
+        Corner(star, 11)
+        local function PaintStar()
+            local fav = Lib:IsFav(r)
+            star.Text = fav and "★" or "☆"
+            star.TextColor3 = fav and Lib.Theme.Warn or WHITE
+        end
+        PaintStar()
+        Lib:AddTooltip(star, function() return Lib:IsFav(r) and "Remove from favorites" or "Add to favorites" end)
+        star.Activated:Connect(function()
+            if Lib:IsFav(r) then
+                Lib:RemoveFav(r)
+                if st.tab == "fav" then
+                    b:Destroy()
+                    Paint()
+                    return
+                end
+            else
+                Lib:AddFav(r)
+            end
+            PaintStar()
+            Paint()
+        end)
+        if r.title then Lib:AddTooltip(b, Short(r.title, 60)) end
+        task.spawn(function()
+            task.wait(((order - 1) % 12) * 0.05)
+            if not pic.Parent then return end
+            if r.k == "gif" then
+                Lib:MediaThumb(chat, r.thumb or StillFor(r.v) or r.v, function(a) if pic.Parent then pic.Image = a end end)
+            else
+                ImgThumb(chat, r, function(a) if pic.Parent then pic.Image = a end end)
+            end
+        end)
+        b.Activated:Connect(function() o.onPick(r, b) end)
+    end
+
+    Run = function(page)
+        st.gen = st.gen + 1
+        local gen = st.gen
+        st.page = page
+        if page == 1 then
+            st.S = {}
+            for _, c in ipairs(grid:GetChildren()) do if not c:IsA("UIGridLayout") then c:Destroy() end end
+        else
+            local m = grid:FindFirstChild("More")
+            if m then m:Destroy() end
+        end
+        local tab, q = st.tab, st.q
+
+        if tab == "fav" then
+            local f, n = q:lower(), 0
+            for _, e in ipairs(Lib:LoadFavs()) do
+                if f == "" or tostring(e.title or ""):lower():find(f, 1, true) then
+                    n = n + 1
+                    Tile(e, n)
+                end
+            end
+            if n == 0 then
+                status.Text = f ~= "" and "No favorites match that." or "No favorites yet. Tap the ☆ on any GIF or image to save it here."
+            else
+                status.Text = "Click one to use it. Tap ★ to remove it from favorites."
+            end
+            return
+        end
+
+        status.Text = "Searching..."
+        task.spawn(function()
+            local list, more = {}, false
+            if tab == "gif" then
+                list, more = Lib:_GifFind(q, st.S)
+            elseif q ~= "" then
+                local d = Decode(chat:_Do("/search", { q = q, page = page, gif = "0" }))
+                if gen ~= st.gen or not parent.Parent then return end
+                if not (d and d.ok) then status.Text = (d and d.error) or "Search failed. Is your worker updated?" return end
+                for _, r in ipairs(d.results or {}) do
+                    if not r.gif and not tostring(r.url or ""):lower():find("%.gif%f[%W]") then
+                        list[#list + 1] = { k = "img", id = r.id, url = r.url, thumb = r.thumb, title = r.title }
+                    end
+                end
+                more = d.more and true or false
+            end
+            if gen ~= st.gen or not parent.Parent then return end
+            for i, r in ipairs(list) do Tile(r, (page - 1) * 1000 + i) end
+            if #list == 0 and page == 1 then
+                status.Text = q == "" and "Type something and press Enter." or (st.S.err or "No results.")
+            else
+                status.Text = "Click one to choose what to do with it. Tap ☆ to favorite it."
+            end
+            if more and #list > 0 then
+                local mb = New("TextButton", { Name = "More", Text = "More results", TextSize = 12, LayoutOrder = page * 1000 + 999, BackgroundTransparency = 0, ZIndex = z + 1,
+                    Theme = { BackgroundColor3 = "Field", TextColor3 = "Accent" }, Parent = grid })
+                Corner(mb, 6)
+                mb.Activated:Connect(function() Run(page + 1) end)
+            end
+        end)
+    end
+    local function Go()
+        st.q = Trim(box.Text)
+        Run(1)
+    end
+    go.Activated:Connect(Go)
+    box.FocusLost:Connect(function(enter) if enter then Go() end end)
+    Paint()
+    if o.autorun ~= false then Run(1) end
+    return { Box = box, Run = Run }
+end
+
+-- ---------- chat: "Add to Favorites" on GIF messages ----------
+P.MenuItems = Chat._MenuItems
+function Chat:_MenuItems(msg)
+    local groups = P.MenuItems(self, msg)
+    pcall(function()
+        local g = type(msg) == "table" and ParseGif(msg.text) or nil
+        if not g then return end
+        local r = { k = "gif", v = g.v, w = g.w, h = g.h }
+        local fav = Lib:IsFav(r)
+        local sec = groups[2] or groups[1]
+        table.insert(sec, 1, { Text = fav and "Remove from Favorites" or "Add to Favorites", Icon = "star", Cb = function()
+            if fav then Lib:RemoveFav(r) else Lib:AddFav(r) end
+            Lib:Notify({ Title = "Favorites", Text = fav and "Removed from your favorites." or "Saved to your favorites.", Type = "success", Duration = 2 })
+        end })
+    end)
+    return groups
+end
+
+-- ---------- settings: optional GIF search keys ----------
+P.BuildSettingsTab = Lib.BuildSettingsTab
+function Lib:BuildSettingsTab(window)
+    local tab = P.BuildSettingsTab(self, window)
+    local w = window or self.MainWindow
+    if w and not w._p84 then
+        w._p84 = true
+        pcall(function()
+            local keys = Lib:LoadGifKeys()
+            for _, t in ipairs(w.Tabs) do
+                for _, s in ipairs(t.Subs) do
+                    if s.Name == "Media" and not s._p84 then
+                        s._p84 = true
+                        local gb = s:AddRightGroupbox("GIF search keys", { Icon = "key", Collapsible = true })
+                        gb:AddLabel("Only needed if GIF search shows an error. Free keys: developers.giphy.com (Giphy) or Google Cloud (Tenor API). Saved on this device only.")
+                        gb:AddInput("__GifKeyGiphy", { Text = "Giphy API key", Default = keys.Giphy, Placeholder = "paste key", Finished = true, IgnoreConfig = true,
+                            Callback = function(v)
+                                v = Trim(v or "")
+                                keys.Giphy = (v:match("^[%w_%-]+$") and #v >= 8 and #v <= 80) and v or ""
+                                Lib:SaveGifKeys()
+                                Lib:Notify({ Title = "GIFs", Text = keys.Giphy ~= "" and "Giphy key saved." or "Giphy key cleared.", Type = "success", Duration = 2 })
+                            end })
+                        gb:AddInput("__GifKeyTenor", { Text = "Tenor API key", Default = keys.Tenor, Placeholder = "paste key", Finished = true, IgnoreConfig = true,
+                            Callback = function(v)
+                                v = Trim(v or "")
+                                keys.Tenor = (v:match("^[%w_%-]+$") and #v >= 8 and #v <= 80) and v or ""
+                                Lib:SaveGifKeys()
+                                Lib:Notify({ Title = "GIFs", Text = keys.Tenor ~= "" and "Tenor key saved." or "Tenor key cleared.", Type = "success", Duration = 2 })
+                            end })
+                    end
+                end
+            end
+        end)
+    end
+    return tab
+end
+
+end
+-- ===================== end patch 8.4 =====================
+-- ===================== Aether patch 8.5 (GIF fallbacks + playback fix) =====================
+do
+local P = {}
+Lib.Version = "8.5.0"
+local MAXPLAY, PER = 4, 24
+local GIPHY_KEYS = { "dc6zaTOxFJmzC", "3o6fJ1BM7R2EBRDnxK", "GlVGYHkr3WSBnllca54iNt0yFbjz7L65" }
+local TENOR2_KEYS = { "AIzaSyAyimkuYQYF_FXVALexPuGQctUWRURdCYQ" }
+local TENOR1_KEYS = { "LIVDSRZULELA" }
+
+local function HostOf(u) local h = tostring(u):match("^https://([^/%?#:]+)") return h and h:lower() or nil end
+local function HostOk(u)
+    local h = HostOf(u)
+    if not h or not h:match("^[%w%.%-]+$") then return false end
+    for _, s in ipairs(Lib.MediaHosts or { "tenor.com", "giphy.com" }) do
+        if h == s or h:sub(-(#s + 1)) == "." .. s then return true end
+    end
+    return false
+end
+local function SafeUrl(u)
+    u = tostring(u or "")
+    if #u < 12 or #u > 220 or u:find("[%s%[%]|<>'\"\\%c]") then return false end
+    return HostOk(u)
+end
+local function CleanUrl(u)
+    u = Trim(tostring(u or ""))
+    local h = HostOf(u)
+    if h and (h == "giphy.com" or h:sub(-10) == ".giphy.com") then u = u:match("^[^%?#]+") or u end
+    return u
+end
+local function StillFor(v)
+    local h = HostOf(v or "")
+    if h and (h == "giphy.com" or h:sub(-10) == ".giphy.com") and tostring(v):lower():find("%.mp4$") then
+        local s = (tostring(v):gsub("%.mp4$", "_s.gif"))
+        if SafeUrl(s) then return s end
+    end
+end
+local function GRow(v, thumb, w, h, title)
+    v = CleanUrl(v)
+    if not SafeUrl(v) then return nil end
+    thumb = (type(thumb) == "string" and thumb ~= "") and CleanUrl(thumb) or nil
+    if thumb and not SafeUrl(thumb) then thumb = nil end
+    return { k = "gif", v = v, thumb = thumb or StillFor(v), w = tonumber(w), h = tonumber(h),
+        title = (type(title) == "string" and title ~= "") and title or nil }
+end
+local function JGet(url)
+    local ok0, body = pcall(Fetch, url)
+    if not ok0 or type(body) ~= "string" or body == "" then return nil, "no answer (rate limited?)" end
+    local ok, d = pcall(function() return HttpService:JSONDecode(body) end)
+    if ok and type(d) == "table" then return d end
+    return nil, "bad answer"
+end
+
+-- ---------- providers: fn(term, fmt, pos, key) -> list, next, err ----------
+local function Tenor2(term, fmt, pos, key)
+    local d, e = JGet("https://tenor.googleapis.com/v2/search?key=" .. key .. "&q=" .. UrlEncode(term) .. "&limit=" .. PER
+        .. "&contentfilter=medium&client_key=aether&media_filter=tinygif,tinywebm,tinymp4" .. (pos ~= "" and ("&pos=" .. UrlEncode(pos)) or ""))
+    if not d then return nil, nil, e end
+    if type(d.results) ~= "table" then return nil, nil, (type(d.error) == "table" and d.error.message) or "no results" end
+    local out = {}
+    for _, r in ipairs(d.results) do
+        local f = r.media_formats or {}
+        local vid = fmt == "mp4" and (f.tinymp4 or f.tinywebm) or (f.tinywebm or f.tinymp4)
+        if vid then
+            local row = GRow(vid.url, f.tinygif and f.tinygif.url, vid.dims and vid.dims[1], vid.dims and vid.dims[2], r.content_description)
+            if row then out[#out + 1] = row end
+        end
+    end
+    return out, (#out > 0 and d.next and tostring(d.next) or "")
+end
+local function Giphy(term, fmt, pos, key)
+    local off = math.max(0, tonumber(pos) or 0)
+    local d, e = JGet("https://api.giphy.com/v1/gifs/search?api_key=" .. key .. "&q=" .. UrlEncode(term) .. "&limit=" .. PER .. "&offset=" .. off .. "&rating=g")
+    if not d then return nil, nil, e end
+    if type(d.data) ~= "table" then return nil, nil, (type(d.meta) == "table" and d.meta.msg) or "no results" end
+    local out = {}
+    for _, r in ipairs(d.data) do
+        local im = r.images or {}
+        local src = im.fixed_width or im.fixed_width_small or im.downsized_small
+        local still = im.fixed_width_small_still or im.fixed_width_still
+        if src and src.mp4 then
+            local row = GRow(src.mp4, still and still.url, src.width, src.height, r.title)
+            if row then out[#out + 1] = row end
+        end
+    end
+    local total = type(d.pagination) == "table" and tonumber(d.pagination.total_count) or 0
+    local nxt = off + #d.data
+    return out, (#out > 0 and total > nxt) and tostring(nxt) or ""
+end
+local function Tenor1(term, fmt, pos, key)
+    local d, e = JGet("https://g.tenor.com/v1/search?key=" .. key .. "&q=" .. UrlEncode(term) .. "&limit=" .. PER
+        .. "&contentfilter=medium&media_filter=basic" .. (pos ~= "" and ("&pos=" .. UrlEncode(pos)) or ""))
+    if not d then return nil, nil, e end
+    if type(d.results) ~= "table" then return nil, nil, tostring(d.error or "no results") end
+    local out = {}
+    for _, r in ipairs(d.results) do
+        local m = (type(r.media) == "table" and r.media[1]) or {}
+        local vid = fmt == "mp4" and (m.tinymp4 or m.tinywebm) or (m.tinywebm or m.tinymp4)
+        if vid then
+            local row = GRow(vid.url, m.tinygif and m.tinygif.url, vid.dims and vid.dims[1], vid.dims and vid.dims[2], r.title or r.content_description)
+            if row then out[#out + 1] = row end
+        end
+    end
+    return out, (#out > 0 and d.next and d.next ~= "0") and tostring(d.next) or ""
+end
+
+local function KeysFor(id)
+    local K = Lib:LoadGifKeys()
+    local out = {}
+    if id == "t2" then
+        if K.Tenor ~= "" then out[#out + 1] = K.Tenor end
+        for _, k in ipairs(TENOR2_KEYS) do out[#out + 1] = k end
+    elseif id == "gp" then
+        if K.Giphy ~= "" then out[#out + 1] = K.Giphy end
+        for _, k in ipairs(GIPHY_KEYS) do out[#out + 1] = k end
+    else
+        for _, k in ipairs(TENOR1_KEYS) do out[#out + 1] = k end
+    end
+    return out
+end
+local Fn = { t2 = Tenor2, gp = Giphy, t1 = Tenor1 }
+local Nm = { t2 = "Tenor", gp = "Giphy", t1 = "Tenor v1", worker = "Worker" }
+
+-- returns list, next, errString, keyUsed
+local function RunStep(id, q, fmt, pos, onlyKey)
+    if id == "worker" then
+        local chat = Lib.ChatObj
+        if not (chat and chat.Request and chat.Config and chat.Config.Url and not chat.Blocked) then return nil, nil, "chat isn't connected" end
+        local d = Decode(chat:_Do("/gifs", { q = q, pos = pos or "", fmt = fmt }))
+        if d and d.ok and type(d.results) == "table" then
+            local out, seen = {}, {}
+            for _, r in ipairs(d.results) do
+                local row = type(r) == "table" and GRow(r.v, r.thumb, r.w, r.h, r.title) or nil
+                if row and not seen[row.v] then seen[row.v] = true out[#out + 1] = row end
+            end
+            if #out > 0 then return out, type(d.next) == "string" and d.next or "", nil, "-" end
+            return nil, nil, "no results"
+        end
+        return nil, nil, Short((d and d.error) or "no answer", 90)
+    end
+    local keys = onlyKey and { onlyKey } or KeysFor(id)
+    local last
+    for _, key in ipairs(keys) do
+        local ok, res, nxt, err = pcall(Fn[id], q, fmt, pos or "", key)
+        if not ok then res, err = nil, tostring(res) end
+        if res and #res > 0 then return res, nxt, nil, key end
+        last = err or "no results"
+    end
+    return nil, nil, last or "no keys"
+end
+
+function Lib:_GifFind(q, S)
+    S = S or {}
+    q = Trim(q or "")
+    S.err = nil
+    if q == "" then S.more = false return {}, false end
+    local direct = q:match("^https://%S+$")
+    if direct then
+        local u = CleanUrl(direct)
+        local h = HostOf(u)
+        if h and (h == "giphy.com" or h:sub(-10) == ".giphy.com") then
+            local path = u:match("^https://[^/]+/(.+)$") or ""
+            local last = path:match("([^/]+)$") or ""
+            local id
+            if path:find("^gifs/") or path:find("^embed/") then id = last:match("%-([%w]+)$") or last
+            elseif path:find("^media/") then id = path:match("^media/([%w]+)") end
+            if id and id ~= "" then u = "https://media.giphy.com/media/" .. id .. "/giphy.mp4" end
+        end
+        local l = u:lower()
+        if SafeUrl(u) and (l:find("%.mp4") or l:find("%.webm")) then
+            S.more = false
+            return { { k = "gif", v = u, thumb = StillFor(u), w = 0, h = 0, title = "Pasted link" } }, false
+        end
+    end
+    local fmt = self:LoadMediaPrefs().Format
+    local order = S.id and { S.id } or (fmt == "mp4" and { "gp", "worker", "t2", "t1" } or { "t2", "t1", "worker", "gp" })
+    local errs = {}
+    for _, id in ipairs(order) do
+        local list, nxt, err, key = RunStep(id, q, fmt, S.id and S.pos or "", S.id and S.key or nil)
+        if list and #list > 0 then
+            S.id, S.pos, S.key = id, nxt or "", key
+            S.more = S.pos ~= ""
+            return list, S.more
+        end
+        errs[#errs + 1] = Nm[id] .. ": " .. Short(tostring(err or "no results"), 60)
+    end
+    S.more = false
+    S.err = table.concat(errs, "  ·  ")
+    return {}, false
+end
+
+-- ---------- playable cards (plain frame + VideoFrame; CanvasGroup breaks VideoFrame) ----------
+local Cards = {}
+local function HasAssets() return FsOk() and ((getcustomasset or getsynasset) ~= nil) end
+
+local function Err(c, why)
+    c.err = true
+    pcall(function()
+        c.vf.Visible = false
+        c.play.Visible = false
+        c.msg.Text = why or "Can't play here · tap to copy link"
+        c.msg.Visible = true
+    end)
+end
+
+local function Load(c)
+    if c.loading or c.loaded or c.err then return end
+    if not HasAssets() then Err(c, "Executor can't load video files · tap to copy link") return end
+    c.loading = true
+    Lib:MediaFile(c.url, function(path)
+        c.loading = false
+        if not c.holder.Parent then return end
+        local a = path and CustomAsset(path)
+        if not a then Err(c, "Couldn't download · tap to copy link") return end
+        c.ext = tostring(path):match("%.(%w+)$")
+        c.vf.Video = a
+        c.loaded = true
+        task.spawn(function()
+            local t0 = os.clock()
+            while c.holder.Parent and not c.vf.IsLoaded and os.clock() - t0 < 12 do task.wait(0.2) end
+            if c.holder.Parent and not c.vf.IsLoaded then
+                Err(c, c.ext == "mp4" and "MP4 can't play here · set Video format to webm" or "Can't play here · tap to copy link")
+            end
+        end)
+    end)
+end
+
+local function Play(c, on)
+    c.playing = on
+    if c.err then return end
+    if on then
+        Load(c)
+        if c.loaded and c.vf.IsLoaded then
+            c.vf.Playing = true
+            c.thumb.Visible = false
+            c.play.Visible = false
+            c.holder.Text = ""
+        end
+    else
+        if c.vf.Playing then c.vf.Playing = false end
+        c.play.Visible = true
+        c.thumb.Visible = c.hasThumb == true
+    end
+end
+
+local function Vis(g)
+    local p = g
+    while p do
+        if p == Lib.Gui or p == Lib.Overlay then return true end
+        if p:IsA("GuiObject") and not p.Visible then return false end
+        p = p.Parent
+    end
+    return false
+end
+local function InView(g)
+    local sf = g:FindFirstAncestorWhichIsA("ScrollingFrame")
+    if not sf then return true end
+    local p, s = g.AbsolutePosition, g.AbsoluteSize
+    local lp, ls = sf.AbsolutePosition, sf.AbsoluteSize
+    return p.Y + s.Y > lp.Y and p.Y < lp.Y + ls.Y
+end
+
+function Lib:_MediaTick()
+    local vis = {}
+    for i = #Cards, 1, -1 do
+        local c = Cards[i]
+        if not c.holder.Parent then table.remove(Cards, i)
+        elseif not c.err and Vis(c.holder) and InView(c.holder) then vis[#vis + 1] = c end
+    end
+    table.sort(vis, function(a, b) return a.holder.AbsolutePosition.Y > b.holder.AbsolutePosition.Y end)
+    local want, n = {}, 0
+    local auto = self:LoadMediaPrefs().Autoplay
+    for _, c in ipairs(vis) do
+        if c.manual == true then want[c] = true
+        elseif c.manual == nil and auto and n < MAXPLAY then want[c] = true n = n + 1 end
+    end
+    for _, c in ipairs(Cards) do pcall(Play, c, want[c] == true) end
+end
+
+function Chat:_MediaCard(parent, e, dw, dh, order)
+    local holder = New("TextButton", { Name = "MediaCard", Text = "GIF", TextSize = 12, Size = UDim2.fromOffset(dw, dh), LayoutOrder = order or 3,
+        BackgroundTransparency = 0, ClipsDescendants = true, Theme = { BackgroundColor3 = "Bg", TextColor3 = "Dim" }, Parent = parent })
+    Corner(holder, 8)
+    local c = { holder = holder, url = e.v }
+    pcall(function()
+        local vf = Instance.new("VideoFrame")
+        vf.Name, vf.BackgroundTransparency, vf.BorderSizePixel = "Video", 1, 0
+        vf.Size, vf.Looped, vf.Volume, vf.ZIndex = UDim2.fromScale(1, 1), true, 0, 1
+        vf.Parent = holder
+        c.vf = vf
+    end)
+    c.thumb = New("ImageLabel", { Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, Visible = false, ZIndex = 2, Parent = holder })
+    c.play = New("Frame", { Size = UDim2.fromOffset(34, 34), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        BackgroundTransparency = 0.35, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 5, Parent = holder })
+    Corner(c.play, 17)
+    New("TextLabel", { Text = "▶", TextSize = 14, Size = UDim2.fromScale(1, 1), TextColor3 = WHITE, ZIndex = 6, Parent = c.play })
+    local tag = New("TextLabel", { Text = "GIF", Font = Lib.FontBold, TextSize = 9, Size = UDim2.fromOffset(24, 12), AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 4, 1, -4), BackgroundTransparency = 0.2, TextColor3 = WHITE, BackgroundColor3 = Lib.Theme.Accent, ZIndex = 6, Parent = holder })
+    Corner(tag, 3)
+    c.msg = New("TextLabel", { Text = "", TextSize = 10, Size = UDim2.new(1, -8, 0, 14), AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 4, 1, -4),
+        Visible = false, BackgroundTransparency = 0.3, BackgroundColor3 = Color3.new(0, 0, 0), TextColor3 = WHITE, ZIndex = 7, TextTruncate = Enum.TextTruncate.AtEnd, Parent = holder })
+    Corner(c.msg, 3)
+    holder.Activated:Connect(function()
+        if c.err then Copy(tostring(e.v), "GIF link") return end
+        c.manual = not c.playing
+        pcall(Lib._MediaTick, Lib)
+    end)
+    Cards[#Cards + 1] = c
+    if not c.vf then Err(c, "Video isn't supported here · tap to copy link") end
+    Lib:MediaThumb(self, e.thumb or StillFor(e.v) or e.v, function(a)
+        if c.thumb.Parent then
+            c.thumb.Image, c.hasThumb, holder.Text = a, true, ""
+            if not c.playing then c.thumb.Visible = true end
+        end
+    end)
+    return holder, c
+end
+
+end
+-- ===================== end patch 8.5 =====================
+-- ===================== Aether patch 8.6 (GIF playback fix) =====================
+do
+Lib.Version = "8.6.0"
+local MAXPLAY = 4
+local Cards = {}
+
+local function HasAssets() return FsOk() and ((getcustomasset or getsynasset) ~= nil) end
+
+local function Still(v)
+    v = tostring(v or "")
+    if v:lower():find("giphy%.com") and v:lower():find("%.mp4$") then return (v:gsub("%.mp4$", "_s.gif")) end
+end
+
+local function Msg(c, text)
+    pcall(function()
+        c.msg.Text = text or ""
+        c.msg.Visible = text ~= nil and text ~= ""
+    end)
+end
+
+local function Err(c, why)
+    c.err, c.started = true, false
+    pcall(function()
+        c.vf.Playing = false
+        c.vf.Visible = false
+        c.play.Visible = false
+    end)
+    Msg(c, why or "Can't play here · tap to copy link")
+end
+
+local function Load(c)
+    if c.loading or c.loaded or c.err then return end
+    if not (c.vf and HasAssets()) then Err(c, "Executor can't play video files · tap to copy link") return end
+    c.loading = true
+    c.play.Visible = false
+    Msg(c, "Loading...")
+    Lib:MediaFile(c.url, function(path)
+        if not c.holder.Parent then c.loading = false return end
+        local a = path and CustomAsset(path)
+        if not a then c.loading = false Err(c, "Couldn't download · tap to copy link") return end
+        c.ext = tostring(path):match("%.(%w+)$")
+        c.vf.Video = a
+        local t0 = os.clock()
+        while c.holder.Parent and not c.vf.IsLoaded and os.clock() - t0 < 12 do task.wait(0.15) end
+        c.loading = false
+        if not c.holder.Parent then return end
+        if not c.vf.IsLoaded then
+            Err(c, c.ext == "mp4" and "MP4 can't play here · set Video format to webm" or "Can't play here · tap to copy link")
+            return
+        end
+        c.loaded = true
+        Msg(c, nil)
+        pcall(Lib._MediaTick, Lib)
+    end)
+end
+
+local function Start(c)
+    if c.err or c.started or not c.loaded then return end
+    local vf = c.vf
+    if not vf.IsLoaded then return end
+    c.started, c.stall, c.lastPos = true, 0, nil
+    pcall(function() vf.TimePosition = 0 end)
+    vf.Looped = true
+    vf.Visible = true
+    vf.Playing = true
+    pcall(function() vf:Play() end)
+    c.thumb.Visible, c.play.Visible, c.holder.Text = false, false, ""
+    Msg(c, nil)
+end
+
+local function Play(c, on)
+    c.playing = on
+    if c.err then return end
+    if on then
+        if not c.loaded then Load(c) return end
+        Start(c)
+    else
+        if c.started then
+            c.started = false
+            pcall(function() c.vf.Playing = false end)
+        end
+        if not c.loading then
+            c.play.Visible = true
+            c.thumb.Visible = c.hasThumb == true
+        end
+    end
+end
+
+local function Vis(g)
+    local p = g
+    while p do
+        if p == Lib.Gui or p == Lib.Overlay then return true end
+        if p:IsA("GuiObject") and not p.Visible then return false end
+        p = p.Parent
+    end
+    return false
+end
+
+local function InView(g)
+    local sf = g:FindFirstAncestorWhichIsA("ScrollingFrame")
+    if not sf then return true end
+    local p, s = g.AbsolutePosition, g.AbsoluteSize
+    local lp, ls = sf.AbsolutePosition, sf.AbsoluteSize
+    return p.Y + s.Y > lp.Y and p.Y < lp.Y + ls.Y
+end
+
+-- is the video really advancing? kick it, reload it once, then give up with a message
+local function Watch(c)
+    if not c.started or c.err then return end
+    local ok, pos = pcall(function() return c.vf.TimePosition end)
+    if not ok then return end
+    if c.lastPos and math.abs(pos - c.lastPos) < 0.001 then c.stall = (c.stall or 0) + 1 else c.stall = 0 end
+    c.lastPos = pos
+    if c.stall == 2 then
+        pcall(function() c.vf.Playing = true c.vf:Play() end)
+    elseif c.stall == 5 and not c.reloaded then
+        c.reloaded, c.started, c.loaded, c.stall = true, false, false, 0
+        pcall(function() c.vf.Playing = false c.vf.Video = "" end)
+        Load(c)
+    elseif c.stall >= 9 then
+        Err(c, "Won't animate here · try the other Video format · tap to copy link")
+    end
+end
+
+function Lib:_MediaTick()
+    local vis = {}
+    for i = #Cards, 1, -1 do
+        local c = Cards[i]
+        if not c.holder.Parent then
+            table.remove(Cards, i)
+        elseif not c.err and Vis(c.holder) and InView(c.holder) then
+            vis[#vis + 1] = c
+        end
+    end
+    table.sort(vis, function(a, b) return a.holder.AbsolutePosition.Y > b.holder.AbsolutePosition.Y end)
+    local want, n = {}, 0
+    local auto = self:LoadMediaPrefs().Autoplay
+    for _, c in ipairs(vis) do
+        if c.manual == true then want[c] = true
+        elseif c.manual == nil and auto and n < MAXPLAY then want[c] = true n = n + 1 end
+    end
+    for _, c in ipairs(Cards) do
+        pcall(Play, c, want[c] == true)
+        pcall(Watch, c)
+    end
+end
+
+function Chat:_MediaCard(parent, e, dw, dh, order)
+    local holder = New("TextButton", { Name = "MediaCard", Text = "GIF", TextSize = 12, Size = UDim2.fromOffset(dw, dh), LayoutOrder = order or 3,
+        BackgroundTransparency = 0, ClipsDescendants = true, Theme = { BackgroundColor3 = "Bg", TextColor3 = "Dim" }, Parent = parent })
+    Corner(holder, 8)
+    local c = { holder = holder, url = e.v }
+    pcall(function()
+        local vf = Instance.new("VideoFrame")
+        vf.Name, vf.BackgroundTransparency, vf.BorderSizePixel = "Video", 1, 0
+        vf.Size, vf.Looped, vf.Volume, vf.ZIndex = UDim2.fromScale(1, 1), true, 0, 1
+        vf.Parent = holder
+        c.vf = vf
+    end)
+    c.thumb = New("ImageLabel", { Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, Visible = false, ZIndex = 2, Parent = holder })
+    c.play = New("Frame", { Size = UDim2.fromOffset(34, 34), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        BackgroundTransparency = 0.35, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 5, Parent = holder })
+    Corner(c.play, 17)
+    New("TextLabel", { Text = "▶", TextSize = 14, Size = UDim2.fromScale(1, 1), TextColor3 = WHITE, ZIndex = 6, Parent = c.play })
+    local tag = New("TextLabel", { Text = "GIF", Font = Lib.FontBold, TextSize = 9, Size = UDim2.fromOffset(24, 12), AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 4, 1, -4), BackgroundTransparency = 0.2, TextColor3 = WHITE, BackgroundColor3 = Lib.Theme.Accent, ZIndex = 6, Parent = holder })
+    Corner(tag, 3)
+    c.msg = New("TextLabel", { Text = "", TextSize = 10, Size = UDim2.new(1, -8, 0, 14), AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 4, 1, -22),
+        Visible = false, BackgroundTransparency = 0.3, BackgroundColor3 = Color3.new(0, 0, 0), TextColor3 = WHITE, ZIndex = 7,
+        TextTruncate = Enum.TextTruncate.AtEnd, Parent = holder })
+    Corner(c.msg, 3)
+    holder.Activated:Connect(function()
+        if c.err then Copy(tostring(e.v), "GIF link") return end
+        if c.loading then return end            -- a second click while it downloads used to switch it back off
+        if c.started then c.manual = false      -- playing -> pause
+        else c.manual = true end                -- stopped -> play
+        pcall(Lib._MediaTick, Lib)
+    end)
+    Cards[#Cards + 1] = c
+    if not c.vf then Err(c, "Video isn't supported here · tap to copy link") end
+    Lib:MediaThumb(self, e.thumb or Still(e.v) or e.v, function(a)
+        if c.thumb.Parent then
+            c.thumb.Image, c.hasThumb, holder.Text = a, true, ""
+            if not c.started then c.thumb.Visible = true end
+        end
+    end)
+    return holder, c
+end
+
+end
+-- ===================== end patch 8.6 =====================
+  -- ===================== Aether patch 8.7 (GIFs as spritesheets) =====================
+do
+Lib.Version = "8.7.0"
+local MAXPLAY = 4
+local Cards = {}
+
+local function H32(s)
+    local h = 5381
+    for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
+    return string.format("%08x", h)
+end
+local function HasAssets() return FsOk() and ((getcustomasset or getsynasset) ~= nil) end
+local function HostOf(u) local h = tostring(u):match("^https://([^/%?#:]+)") return h and h:lower() or nil end
+local function IsGiphy(u)
+    local h = HostOf(u)
+    return h ~= nil and (h == "giphy.com" or h:sub(-10) == ".giphy.com")
+end
+local function Still(v)
+    v = tostring(v or "")
+    if IsGiphy(v) and v:lower():find("%.mp4$") then return (v:gsub("%.mp4$", "_s.gif")) end
+end
+
+-- the animated .gif that belongs to a card (nil = none known)
+local function GifFor(e)
+    local v = tostring(e.v or "")
+    if IsGiphy(v) and v:lower():find("%.mp4$") then return (v:gsub("%.mp4$", ".gif")) end
+    local t = tostring(e.thumb or "")
+    if t:match("^https://") and t:lower():find("%.gif$") and not t:lower():find("_s%.gif$") and #t <= 400 then return t end
+    return nil
+end
+
+-- ---------- spritesheet builder (serial queue: the worker allows 8 uploads / minute) ----------
+local Q, busy, pend = {}, false, {}
+local function Pump()
+    if busy then return end
+    busy = true
+    task.spawn(function()
+        while #Q > 0 and not Lib.Unloaded do
+            local job = table.remove(Q, 1)
+            pcall(job)
+            task.wait(1)
+        end
+        busy = false
+    end)
+end
+
+local function Build(gif, cb)
+    if pend[gif] then table.insert(pend[gif], cb) return end
+    pend[gif] = { cb }
+    local function Done(meta, err)
+        local w = pend[gif]
+        pend[gif] = nil
+        for _, f in ipairs(w or {}) do Safe(f, meta, err) end
+    end
+    Q[#Q + 1] = function()
+        local chat = Lib.ChatObj
+        pcall(function() CachePath("x", "image/png") end)
+        local base = Lib.ConfigFolder .. "/cache/sp_" .. H32(gif)
+        local png, js = base .. ".png", base .. ".json"
+        -- cached?
+        local ok1, e1 = pcall(isfile, png)
+        local ok2, e2 = pcall(isfile, js)
+        if ok1 and e1 and ok2 and e2 then
+            local okr, d = pcall(function() return HttpService:JSONDecode(readfile(js)) end)
+            if okr and type(d) == "table" and d.n and d.cw and d.ch and d.cols and type(d.delays) == "table" then
+                d.path = png
+                Done(d)
+                return
+            end
+        end
+        if not (chat and chat.Request and chat.Config and chat.Config.Url and not chat.Blocked) then
+            Done(nil, "chat isn't connected")
+            return
+        end
+        local id, err
+        for attempt = 1, 3 do
+            local d = Decode(chat:_Do("/upload", nil, "POST", HttpService:JSONEncode({ url = gif })))
+            if d and d.ok and d.id then
+                if d.mime ~= "image/gif" then err = "not a GIF" break end
+                id = d.id
+                break
+            end
+            err = (d and d.error) or "upload failed"
+            if tostring(err):find("Too many") and attempt < 3 then task.wait(14) else break end
+        end
+        if not id then Done(nil, Short(tostring(err), 70)) return end
+        local m = Decode(chat:_Do("/gifmeta", { id = id }))
+        if not (m and m.ok and m.n and m.cw and m.ch and m.cols and type(m.delays) == "table") then
+            Done(nil, Short(tostring((m and m.error) or "couldn't read the GIF"), 70))
+            return
+        end
+        local res = chat:_Do("/gifsheet", { id = id })
+        local body = res and res.StatusCode == 200 and res.Body
+        if not (type(body) == "string" and #body > 64 and body:sub(2, 4) == "PNG") then
+            Done(nil, "couldn't build the sheet")
+            return
+        end
+        if not pcall(writefile, png, body) then Done(nil, "couldn't save the sheet") return end
+        local meta = { n = m.n, cw = m.cw, ch = m.ch, cols = m.cols, rows = m.rows, delays = m.delays }
+        pcall(writefile, js, HttpService:JSONEncode(meta))
+        meta.path = png
+        Done(meta)
+    end
+    Pump()
+end
+
+-- ---------- card helpers ----------
+local function Msg(c, text)
+    pcall(function()
+        c.msg.Text = text or ""
+        c.msg.Visible = text ~= nil and text ~= ""
+    end)
+end
+
+local function Err(c, why)
+    c.err, c.started = true, false
+    pcall(function()
+        c.vf.Playing = false
+        c.vf.Visible = false
+        c.sheet.Visible = false
+        c.play.Visible = false
+    end)
+    Msg(c, why or "Can't play here · tap to copy link")
+end
+
+local function Sprite(c)
+    if c.spState or c.err then return end
+    if not c.gif then Err(c, "Can't play here · tap to copy link") return end
+    c.spState = "loading"
+    c.play.Visible = false
+    Msg(c, "Loading...")
+    Build(c.gif, function(meta, err)
+        if not c.holder.Parent then return end
+        local a = meta and CustomAsset(meta.path)
+        if not a then
+            c.spState = nil
+            Err(c, "GIF: " .. tostring(err or "can't load") .. " · tap to copy link")
+            return
+        end
+        pcall(function() c.vf.Visible = false c.vf.Playing = false end)
+        c.sheet.Image = a
+        c.sheet.ImageRectSize = Vector2.new(meta.cw, meta.ch)
+        c.sheet.ImageRectOffset = Vector2.zero
+        c.sheet.Visible = true
+        c.thumb.Visible = false
+        c.holder.Text = ""
+        c.meta, c.fi, c.ft = meta, 1, 0
+        c.mode, c.spState = "sprite", "ready"
+        Msg(c, nil)
+        pcall(Lib._MediaTick, Lib)
+    end)
+end
+
+local function Load(c)
+    if c.loading or c.loaded or c.err or c.spState then return end
+    if not HasAssets() then Err(c, "Executor can't load files · tap to copy link") return end
+    -- Giphy only has MP4 video: use the spritesheet right away
+    if c.gif and IsGiphy(c.url) then Sprite(c) return end
+    if not c.vf then
+        if c.gif then Sprite(c) else Err(c) end
+        return
+    end
+    c.loading = true
+    c.play.Visible = false
+    Msg(c, "Loading...")
+    Lib:MediaFile(c.url, function(path)
+        if not c.holder.Parent then c.loading = false return end
+        local a = path and CustomAsset(path)
+        local ext = path and tostring(path):match("%.(%w+)$")
+        if a and ext ~= "mp4" then
+            c.vf.Video = a
+            local t0 = os.clock()
+            while c.holder.Parent and not c.vf.IsLoaded and os.clock() - t0 < 8 do task.wait(0.15) end
+        end
+        c.loading = false
+        if not c.holder.Parent then return end
+        if a and ext ~= "mp4" and c.vf.IsLoaded then
+            c.loaded, c.mode = true, "video"
+            Msg(c, nil)
+            pcall(Lib._MediaTick, Lib)
+        elseif c.gif then
+            Sprite(c)
+        else
+            Err(c, "Can't play this video here · tap to copy link")
+        end
+    end)
+end
+
+local function Start(c)
+    if c.started or c.err then return end
+    if c.mode == "sprite" then
+        c.started, c.ft = true, 0
+        c.play.Visible = false
+        return
+    end
+    local vf = c.vf
+    if not (c.loaded and vf.IsLoaded) then return end
+    c.started, c.stall, c.lastPos = true, 0, nil
+    pcall(function() vf.TimePosition = 0 end)
+    vf.Looped, vf.Visible, vf.Playing = true, true, true
+    pcall(function() vf:Play() end)
+    c.thumb.Visible, c.play.Visible, c.holder.Text = false, false, ""
+    Msg(c, nil)
+end
+
+local function Play(c, on)
+    c.playing = on
+    if c.err then return end
+    if on then
+        if c.mode == nil then
+            Load(c)
+            return
+        end
+        Start(c)
+    else
+        if c.started then
+            c.started = false
+            if c.mode == "video" then pcall(function() c.vf.Playing = false end) end
+        end
+        if not (c.loading or c.spState == "loading") then
+            c.play.Visible = true
+            if c.mode ~= "sprite" then c.thumb.Visible = c.hasThumb == true end
+        end
+    end
+end
+
+local function Vis(g)
+    local p = g
+    while p do
+        if p == Lib.Gui or p == Lib.Overlay then return true end
+        if p:IsA("GuiObject") and not p.Visible then return false end
+        p = p.Parent
+    end
+    return false
+end
+local function InView(g)
+    local sf = g:FindFirstAncestorWhichIsA("ScrollingFrame")
+    if not sf then return true end
+    local p, s = g.AbsolutePosition, g.AbsoluteSize
+    local lp, ls = sf.AbsolutePosition, sf.AbsoluteSize
+    return p.Y + s.Y > lp.Y and p.Y < lp.Y + ls.Y
+end
+
+-- a video that doesn't advance falls back to the spritesheet (or shows a message)
+local function Watch(c)
+    if c.mode ~= "video" or not c.started or c.err then return end
+    local ok, pos = pcall(function() return c.vf.TimePosition end)
+    if not ok then return end
+    if c.lastPos and math.abs(pos - c.lastPos) < 0.001 then c.stall = (c.stall or 0) + 1 else c.stall = 0 end
+    c.lastPos = pos
+    if c.stall == 2 then
+        pcall(function() c.vf.Playing = true c.vf:Play() end)
+    elseif c.stall >= 5 then
+        c.started, c.loaded, c.mode, c.stall = false, false, nil, 0
+        pcall(function() c.vf.Playing = false c.vf.Visible = false end)
+        if c.gif then Sprite(c) else Err(c, "Won't animate here · tap to copy link") end
+    end
+end
+
+function Lib:_MediaTick()
+    local vis = {}
+    for i = #Cards, 1, -1 do
+        local c = Cards[i]
+        if not c.holder.Parent then
+            table.remove(Cards, i)
+        elseif not c.err and Vis(c.holder) and InView(c.holder) then
+            vis[#vis + 1] = c
+        end
+    end
+    table.sort(vis, function(a, b) return a.holder.AbsolutePosition.Y > b.holder.AbsolutePosition.Y end)
+    local want, n = {}, 0
+    local auto = self:LoadMediaPrefs().Autoplay
+    for _, c in ipairs(vis) do
+        if c.manual == true then want[c] = true
+        elseif c.manual == nil and auto and n < MAXPLAY then want[c] = true n = n + 1 end
+    end
+    for _, c in ipairs(Cards) do
+        pcall(Play, c, want[c] == true)
+        pcall(Watch, c)
+    end
+end
+
+-- frame stepping for spritesheet cards
+Lib:Connect(RunService.Heartbeat, function(dt)
+    for _, c in ipairs(Cards) do
+        if c.mode == "sprite" and c.started and c.meta and c.holder.Parent then
+            local m = c.meta
+            c.ft = (c.ft or 0) + dt * 1000
+            local moved = false
+            local guard = 0
+            while guard < 8 do
+                guard = guard + 1
+                local d = tonumber(m.delays[c.fi]) or 100
+                if d < 20 then d = 100 end
+                if c.ft < d then break end
+                c.ft = c.ft - d
+                c.fi = c.fi % m.n + 1
+                moved = true
+            end
+            if moved then
+                local i = c.fi - 1
+                c.sheet.ImageRectOffset = Vector2.new((i % m.cols) * m.cw, math.floor(i / m.cols) * m.ch)
+            end
+        end
+    end
+end)
+
+function Chat:_MediaCard(parent, e, dw, dh, order)
+    local holder = New("TextButton", { Name = "MediaCard", Text = "GIF", TextSize = 12, Size = UDim2.fromOffset(dw, dh), LayoutOrder = order or 3,
+        BackgroundTransparency = 0, ClipsDescendants = true, Theme = { BackgroundColor3 = "Bg", TextColor3 = "Dim" }, Parent = parent })
+    Corner(holder, 8)
+    local c = { holder = holder, url = e.v, gif = GifFor(e) }
+    pcall(function()
+        local vf = Instance.new("VideoFrame")
+        vf.Name, vf.BackgroundTransparency, vf.BorderSizePixel = "Video", 1, 0
+        vf.Size, vf.Looped, vf.Volume, vf.ZIndex = UDim2.fromScale(1, 1), true, 0, 1
+        vf.Visible = false
+        vf.Parent = holder
+        c.vf = vf
+    end)
+    c.sheet = New("ImageLabel", { Name = "Sheet", Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, Visible = false, ZIndex = 2, Parent = holder })
+    c.thumb = New("ImageLabel", { Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, Visible = false, ZIndex = 2, Parent = holder })
+    c.play = New("Frame", { Size = UDim2.fromOffset(34, 34), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        BackgroundTransparency = 0.35, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 5, Parent = holder })
+    Corner(c.play, 17)
+    New("TextLabel", { Text = "▶", TextSize = 14, Size = UDim2.fromScale(1, 1), TextColor3 = WHITE, ZIndex = 6, Parent = c.play })
+    local tag = New("TextLabel", { Text = "GIF", Font = Lib.FontBold, TextSize = 9, Size = UDim2.fromOffset(24, 12), AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 4, 1, -4), BackgroundTransparency = 0.2, TextColor3 = WHITE, BackgroundColor3 = Lib.Theme.Accent, ZIndex = 6, Parent = holder })
+    Corner(tag, 3)
+    c.msg = New("TextLabel", { Text = "", TextSize = 10, Size = UDim2.new(1, -8, 0, 14), AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 4, 1, -22),
+        Visible = false, BackgroundTransparency = 0.3, BackgroundColor3 = Color3.new(0, 0, 0), TextColor3 = WHITE, ZIndex = 7,
+        TextTruncate = Enum.TextTruncate.AtEnd, Parent = holder })
+    Corner(c.msg, 3)
+    holder.Activated:Connect(function()
+        if c.err then Copy(tostring(e.v), "GIF link") return end
+        if c.loading or c.spState == "loading" then return end
+        c.manual = not c.started
+        pcall(Lib._MediaTick, Lib)
+    end)
+    Cards[#Cards + 1] = c
+    if not HasAssets() then Err(c, "Executor can't load files · tap to copy link") end
+    Lib:MediaThumb(self, e.thumb or Still(e.v) or e.v, function(a)
+        if c.thumb.Parent then
+            c.thumb.Image, c.hasThumb, holder.Text = a, true, ""
+            if c.mode ~= "sprite" and not c.started then c.thumb.Visible = true end
+        end
+    end)
+    return holder, c
+end
+
+end
+-- ===================== end patch 8.7 =====================
+  return Lib
