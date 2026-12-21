@@ -1,3 +1,18 @@
+-- =====================================================================
+-- Aether UI - consolidated single file
+-- Base 4.0 + patches 4.1 .. 9.1 merged per the consolidation plan:
+--   * one definition per live wrapper stage (STAGE table), no P save/wrap lines
+--   * dead earlier copies removed (later full replacements never chained)
+--   * spring / ripple / tab-slide engines removed (off since 4.4/4.6), stubs kept
+--   * create-then-hidden UI removed natively (Touch, Motion, Chat, Chat name
+--     style, Chat look groupboxes; Roomy rows / Share my game rows) with the
+--     data loads they carried kept so every saved json still loads
+--   * saved-file formats, worker endpoints and the public API are unchanged
+-- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- SECTION 1 - SERVICES, HELPERS, UTIL & THEME
+-- ---------------------------------------------------------------------
 local cloneref = cloneref or function(o) return o end
 local function Svc(n) return cloneref(game:GetService(n)) end
 
@@ -28,6 +43,7 @@ local Lib = {
         Unloaded = false, Visible = true, Popup = nil, Scale = 1, NotifyEnabled = true, UserScaled = false,
         ESPOptions = {}, ESPHooks = {}, PreviewTarget = nil,
         ImgAssets = {}, PreviewCache = {}, BlockList = {}, LinkPreviews = true, ShowImages = true,
+        ShareServer = true, -- "Share my game" row was hidden by 6.4; default kept
         Touch = UIS.TouchEnabled and not UIS.KeyboardEnabled,
         ToggleKey = Enum.KeyCode.RightShift,
         Font = PickFont("BuilderSansMedium", "GothamMedium"), FontBold = PickFont("BuilderSansBold", "GothamBold"),
@@ -124,6 +140,14 @@ local function Safe(fn, ...)
         return ok
 end
 
+
+-- ---------------------------------------------------------------------
+-- SECTION 2 - CORE UI FACTORIES, ICONS, POPUPS, TOOLTIPS, INPUT
+-- ---------------------------------------------------------------------
+-- wrapper-chain stages: every live layer of a patched method lives here as
+-- STAGE.<Class>_<Method>_<n>; the last stage is the one assigned to the table.
+local STAGE = {}
+
 local Signal = {}
 Signal.__index = Signal
 function Signal.new() return setmetatable({ _h = {} }, Signal) end
@@ -148,7 +172,7 @@ function Lib:Themed(inst, prop, key)
         inst[prop] = self.Theme[key]
 end
 
-function Lib:SetThemeColor(key, color)
+STAGE.Lib_SetThemeColor_1 = function(self, key, color)
         self.Theme[key] = color
         for i = #self.Registry, 1, -1 do
                 local r = self.Registry[i]
@@ -159,6 +183,7 @@ function Lib:SetThemeColor(key, color)
                 end
         end
 end
+Lib.SetThemeColor = STAGE.Lib_SetThemeColor_1
 
 function Lib:SetAccent(color)
         local lum = 0.299 * color.R + 0.587 * color.G + 0.114 * color.B
@@ -242,10 +267,32 @@ local function List(p, pad, dir, ha, va)
                 HorizontalAlignment = ha or Enum.HorizontalAlignment.Left, VerticalAlignment = va or Enum.VerticalAlignment.Top,
                 SortOrder = Enum.SortOrder.LayoutOrder, Parent = p })
 end
+-- Single Tween: base TweenService plus the guards every later patch added,
+-- in original order (7.5 p75bar, 7.0 p70flat, 4.6 Page_/Sub_ no-slide).
+-- The 4.3 spring shim is gone: Lib.Fx.Springs stays false and the engine was removed.
 local function Tween(inst, props, d, style, dir)
-        local t = TweenService:Create(inst, TweenInfo.new(d or 0.14, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
-        t:Play()
-        return t
+	if typeof(inst) == "Instance" and type(props) == "table" then
+		if props.BackgroundTransparency ~= nil and (inst:GetAttribute("p75bar") or inst:GetAttribute("p70flat")) then
+			local rest, n = {}, 0
+			for k, v in pairs(props) do
+				if k ~= "BackgroundTransparency" then rest[k] = v n = n + 1 end
+			end
+			if n == 0 then
+				return { Completed = Signal.new(), Cancel = function() end, Play = function() end, Pause = function() end }
+			end
+			props = rest
+		end
+		if props.Position ~= nil then
+			local n = inst.Name
+			if n:sub(1, 5) == "Page_" or n:sub(1, 4) == "Sub_" then
+				inst.Position = props.Position
+				return { Completed = Signal.new(), Cancel = function() end, Play = function() end, Pause = function() end }
+			end
+		end
+	end
+	local t = TweenService:Create(inst, TweenInfo.new(d or 0.14, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
+	t:Play()
+	return t
 end
 local function Sink(f) f.Active = true return f end
 
@@ -346,7 +393,7 @@ local function ResolveIcon(name)
         return res or nil
 end
 
-function Lib.Icon(name, size, key, props, fallback)
+STAGE.Lib_Icon_1 = function(name, size, key, props, fallback)
         local img = New("ImageLabel", Merge({ Size = UDim2.fromOffset(size, size), Theme = { ImageColor3 = key or "SubText" } }, props))
         local r = ResolveIcon(name)
         if r then
@@ -359,6 +406,7 @@ function Lib.Icon(name, size, key, props, fallback)
         end
         return img
 end
+Lib.Icon = STAGE.Lib_Icon_1
 
 local function Tint(img, color, d)
         Tween(img, { ImageColor3 = color }, d or 0.14)
@@ -548,7 +596,7 @@ local function PlaceAt(pos, w, h)
         return Vector2.new(Clamp(p.X, 4, math.max(4, vp.X - w - 4)), Clamp(p.Y, 4, math.max(4, vp.Y - h - 4)))
 end
 
-function Lib:MakeDraggable(handle, target, opts)
+STAGE.Lib_MakeDraggable_1 = function(self, handle, target, opts)
         opts = opts or {}
         handle.InputBegan:Connect(function(input)
                 if not IsPress(input) then return end
@@ -587,6 +635,7 @@ function Lib:MakeDraggable(handle, target, opts)
                 end)
         end)
 end
+Lib.MakeDraggable = STAGE.Lib_MakeDraggable_1
 
 -- Context menus / search results sit on the overlay. A full-screen invisible "catcher" sits under them so any outside press closes them.
 function Lib:_Catcher()
@@ -732,7 +781,11 @@ local function GetAvatar(userId, cb, kind, size)
         end)
 end
 
-function Lib:_NewPanel(name, frame, startShown)
+
+-- ---------------------------------------------------------------------
+-- SECTION 3 - PANELS & DOCK CORE (panel solver layers live in the patch sections)
+-- ---------------------------------------------------------------------
+STAGE.Lib__NewPanel_1 = function(self, name, frame, startShown)
         local scale = New("UIScale", { Scale = Lib.Scale, Parent = frame })
         local p = { Name = name, Frame = frame, Scale = scale, Enabled = startShown and true or false, _shown = startShown and true or false, _gen = 0 }
         frame.Visible = p._shown
@@ -763,6 +816,7 @@ function Lib:_NewPanel(name, frame, startShown)
         if name ~= "Window" then Lib:_Glass(frame, 1) end
         return p
 end
+Lib._NewPanel = STAGE.Lib__NewPanel_1
 
 function Lib:SetVisible(state)
         self.Visible = state and true or false
@@ -778,7 +832,7 @@ Lib:Connect(UIS.InputBegan, function(input)
         if Lib.ToggleKey ~= Enum.KeyCode.Unknown and input.KeyCode == Lib.ToggleKey then Lib:ToggleVisible() end
 end)
 
-function Lib:_ApplyScale(s)
+STAGE.Lib__ApplyScale_1 = function(self, s)
         local w = self.MainWindow
         local old, cx, cy = self.Scale, nil, nil
         if w and w.Main then
@@ -797,26 +851,14 @@ function Lib:_ApplyScale(s)
                 for _, p in pairs(self.Panels) do if p.Side then self:_Place(p) end end
         end
 end
+Lib._ApplyScale = STAGE.Lib__ApplyScale_1
 
-function Lib:SetScale(s)
+STAGE.Lib_SetScale_1 = function(self, s)
         self.UserScaled = true
         self:_ApplyScale(s)
 end
+Lib.SetScale = STAGE.Lib_SetScale_1
 
-function Lib:_Metrics()
-        local vp = GetViewport()
-        local scale, w, h
-        if self.Touch then
-                scale = Clamp(math.min(vp.X / 820, vp.Y / 470), 0.55, 1)
-                w = Clamp(vp.X * 0.78 / scale, 440, 780)
-                h = Clamp(vp.Y * 0.84 / scale, 270, 500)
-        else
-                scale = Clamp(math.min(vp.X / 1600, vp.Y / 900), 0.8, 1.35)
-                w = Clamp(vp.X * 0.44 / scale, 560, 800)
-                h = Clamp(vp.Y * 0.62 / scale, 380, 540)
-        end
-        return scale, w, h
-end
 
 function Lib:_DockPos(panel)
         local win, s = self.MainWindow, self.Scale
@@ -839,7 +881,7 @@ function Lib:_HasRoom(panel)
         return pos.X.Offset + win.W * s + 12 + pw <= vp.X - 4
 end
 
-function Lib:_Place(panel, animate)
+STAGE.Lib__Place_1 = function(self, panel, animate)
         local win = self.MainWindow
         if not win or panel.Moved or not panel.Side then return end
         local vp, s = GetViewport(), self.Scale
@@ -855,8 +897,9 @@ function Lib:_Place(panel, animate)
         local target = UDim2.fromOffset(p.X, p.Y)
         if animate then Tween(panel.Frame, { Position = target }, 0.22, Enum.EasingStyle.Quint) else panel.Frame.Position = target end
 end
+Lib._Place = STAGE.Lib__Place_1
 
-function Lib:_MakePanel(name, title, icon, w, h, side, short)
+STAGE.Lib__MakePanel_1 = function(self, name, title, icon, w, h, side, short)
         local vp, s = GetViewport(), self.Scale
         w, h = math.min(w, (vp.X - 8) / s), math.min(h, (vp.Y - 8) / s)
         local frame = Sink(New("Frame", { Name = name, Size = UDim2.fromOffset(w, h), Theme = { BackgroundColor3 = "Bg" }, Parent = self.Gui }))
@@ -890,12 +933,13 @@ function Lib:_MakePanel(name, title, icon, w, h, side, short)
         if self.MainWindow then self.MainWindow:_AddPanelButton(panel, icon, short or title, title) end
         return panel, frame
 end
+Lib._MakePanel = STAGE.Lib__MakePanel_1
 
-function Lib:_FinishPanel(panel)
-        self:_Place(panel)
-        panel:Set(self:_HasRoom(panel) and not self.Touch, true)
-end
 
+
+-- ---------------------------------------------------------------------
+-- SECTION 4 - WINDOW, TABS, SUB-TABS, GROUPBOXES, ELEMENTS, PICKERS, NOTIFY, DIALOG, PROMPT
+-- ---------------------------------------------------------------------
 local Elements, Groupbox, SubTab, Tab, Window = {}, {}, {}, {}, {}
 SubTab.__index, Tab.__index, Window.__index = SubTab, Tab, Window
 local BoxMT = { __index = function(_, k) local v = Groupbox[k] if v ~= nil then return v end return Elements[k] end }
@@ -984,7 +1028,7 @@ local function Chip(parent, icon, text, order)
         return b
 end
 
-function Lib:CreateWindow(cfg)
+STAGE.Lib_CreateWindow_1 = function(self, cfg)
         cfg = Merge({ Title = "Aether", Subtitle = "", Icon = "layout-grid", Size = nil, ToggleKey = Enum.KeyCode.RightShift,
                 Folder = nil, Accent = nil, SearchPlaceholder = "Search settings...", MinSize = Vector2.new(400, 280), Sidebar = "icons" }, cfg)
         self.Name = cfg.Title
@@ -1119,16 +1163,18 @@ function Lib:CreateWindow(cfg)
         if self.Touch then self:CreateMobileButton() end
         return win
 end
+Lib.CreateWindow = STAGE.Lib_CreateWindow_1
 
-function Window:_Fit()
+STAGE.Window__Fit_1 = function(self)
         local vp, s = GetViewport(), Lib.Scale
         local w, h = math.min(self.BaseW, (vp.X - 16) / s), math.min(self.BaseH, (vp.Y - 16) / s)
         self.W, self.H = w, h
         self.Main.Size = UDim2.fromOffset(w, self.Minimized and 46 or h)
         self:Clamp(true)
 end
+Window._Fit = STAGE.Window__Fit_1
 
-function Window:AutoFit(resetPosition)
+STAGE.Window_AutoFit_1 = function(self, resetPosition)
         local s, w, h = Lib:_Metrics()
         self.BaseW, self.BaseH = w, h
         Lib:_ApplyScale(s)
@@ -1136,8 +1182,9 @@ function Window:AutoFit(resetPosition)
         if sl then sl:SetValue(math.floor(Lib.Scale * 100 + 0.5), true) end
         if resetPosition then self:ResetPosition() end
 end
+Window.AutoFit = STAGE.Window_AutoFit_1
 
-function Window:Clamp(strict)
+STAGE.Window_Clamp_1 = function(self, strict)
         local vp, s = GetViewport(), Lib.Scale
         local sz = Vector2.new(self.W * s, self.H * s)
         local pos = self.Main.Position
@@ -1153,6 +1200,7 @@ function Window:Clamp(strict)
                 self.Main.Position = UDim2.new(pos.X.Scale, x, pos.Y.Scale, y)
         end
 end
+Window.Clamp = STAGE.Window_Clamp_1
 
 function Window:ResetPosition()
         self.Dragged = false
@@ -1161,7 +1209,7 @@ function Window:ResetPosition()
         self:Clamp(true)
 end
 
-function Window:SetMinimized(state, instant)
+STAGE.Window_SetMinimized_1 = function(self, state, instant)
         state = state and true or false
         if self.Minimized == state then return end
         self.Minimized = state
@@ -1200,6 +1248,7 @@ function Window:SetMinimized(state, instant)
                 t.Completed:Connect(Done)
         end
 end
+Window.SetMinimized = STAGE.Window_SetMinimized_1
 
 function Window:ToggleMinimize() self:SetMinimized(not self.Minimized) end
 function Window:SetTransparency(t) Lib:SetGlass(t) end
@@ -1222,13 +1271,14 @@ end
 function Window:SetTitle(t) self.Cfg.Title = t if self.BrandLabel then self.BrandLabel.Text = t end Lib.Name = t self:_UpdateSub() end
 function Window:SetSubtitle(t) self.Cfg.Subtitle = t self:_UpdateSub() end
 
-function Window:_UpdateSub()
+STAGE.Window__UpdateSub_1 = function(self)
         local tab = self.ActiveTab
         self.TitleLabel.Text = tab and tab.Name or ""
         local s = self.Cfg.Title
         if self.Cfg.Subtitle ~= "" then s = s .. " · " .. self.Cfg.Subtitle end
         self.SubLabel.Text = s
 end
+Window._UpdateSub = STAGE.Window__UpdateSub_1
 
 function Window:_LayoutDock()
         if self.DockTitle and self.DockTitle:IsA("TextLabel") then self.DockTitle.Visible = not self.Compact end
@@ -1237,7 +1287,7 @@ end
 
 function Window:_RestyleDock() for _, b in ipairs(self.PanelButtons) do b:Style(b.Active) end end
 
-function Window:_AddPanelButton(panel, icon, label, tip)
+STAGE.Window__AddPanelButton_1 = function(self, panel, icon, label, tip)
         if not self.Dock then
                 self.Dock = New("Frame", { Name = "Dock", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Y, LayoutOrder = 50, BackgroundTransparency = 1, Parent = self.Bottom })
                 List(self.Dock, 4)
@@ -1263,8 +1313,9 @@ function Window:_AddPanelButton(panel, icon, label, tip)
         end
         return b
 end
+Window._AddPanelButton = STAGE.Window__AddPanelButton_1
 
-function Window:AddTab(name, icon, hidden)
+STAGE.Window_AddTab_1 = function(self, name, icon, hidden)
         local tab = setmetatable({ Window = self, Name = name, Subs = {}, Default = nil, ActiveSub = nil, Hidden = hidden }, Tab)
         tab.Rail = SideButton(self.TabList, icon or "circle", name, #self.Tabs + 1, self.Compact)
         if hidden then tab.Rail.Button.Visible = false end
@@ -1280,8 +1331,9 @@ function Window:AddTab(name, icon, hidden)
         if not self.ActiveTab and not hidden then self:SelectTab(tab) end
         return tab
 end
+Window.AddTab = STAGE.Window_AddTab_1
 
-function Window:_UpdateSubBar()
+STAGE.Window__UpdateSubBar_1 = function(self)
         local tab = self.ActiveTab
         local multi = tab ~= nil and #tab.Subs > 1
         local top = multi and 82 or 52
@@ -1290,8 +1342,9 @@ function Window:_UpdateSubBar()
         self.Pages.Size = UDim2.new(1, -(self.SW + 20), 1, -(top + 8))
         for _, t in ipairs(self.Tabs) do t.PillHolder.Visible = (t == tab) end
 end
+Window._UpdateSubBar = STAGE.Window__UpdateSubBar_1
 
-function Window:SelectTab(tab)
+STAGE.Window_SelectTab_1 = function(self, tab)
         if self.ActiveTab == tab then return end
         local first = self.ActiveTab == nil
         Lib:ClosePopup()
@@ -1308,6 +1361,7 @@ function Window:SelectTab(tab)
                 Tween(tab.Scroll, { Position = UDim2.new() }, 0.22, Enum.EasingStyle.Quint)
         end
 end
+Window.SelectTab = STAGE.Window_SelectTab_1
 
 function Window:OpenProfile()
         if not self.ProfileTab then self.ProfileTab = Lib:_BuildProfile(self) end
@@ -1316,7 +1370,7 @@ end
 
 function Tab:Show() self.Window:SelectTab(self) end
 
-function Window:_BuildSearch(field, clear)
+STAGE.Window__BuildSearch_1 = function(self, field, clear)
         local win, box = self, self.SearchBox
         local results = Sink(New("Frame", { Visible = false, BackgroundTransparency = 0, ZIndex = 90, Theme = { BackgroundColor3 = "Surface" }, Parent = Lib.Overlay }))
         Corner(results, 6) Stroke(results)
@@ -1374,6 +1428,7 @@ function Window:_BuildSearch(field, clear)
         box:GetPropertyChangedSignal("Text"):Connect(Rebuild)
         box.FocusLost:Connect(function(enter) if enter and first then Pick(first[1], first[2]) end end)
 end
+Window._BuildSearch = STAGE.Window__BuildSearch_1
 
 function Window:Goto(gb, row)
         if self.Minimized then self:SetMinimized(false, true) end
@@ -1407,7 +1462,7 @@ function Lib:CreateMobileButton()
         return btn
 end
 
-function Tab:AddSubTab(name, icon)
+STAGE.Tab_AddSubTab_1 = function(self, name, icon)
         local win = self.Window
         local sub = setmetatable({ Tab = self, Name = name, Groupboxes = {} }, SubTab)
         sub.Frame = New("Frame", { Name = "Sub_" .. name, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Y, BackgroundTransparency = 1, LayoutOrder = #self.Subs + 1,
@@ -1430,6 +1485,7 @@ function Tab:AddSubTab(name, icon)
         if win.ActiveTab == self then win:_UpdateSubBar() end
         return sub
 end
+Tab.AddSubTab = STAGE.Tab_AddSubTab_1
 
 function SubTab:_SetColumns(one)
         if one then
@@ -1441,7 +1497,7 @@ function SubTab:_SetColumns(one)
         end
 end
 
-function Tab:SelectSub(sub)
+STAGE.Tab_SelectSub_1 = function(self, sub)
         self.ActiveSub = sub
         for _, s in ipairs(self.Subs) do
                 local on = (s == sub)
@@ -1454,6 +1510,7 @@ function Tab:SelectSub(sub)
                 Tween(sub.Frame, { Position = UDim2.new() }, 0.2, Enum.EasingStyle.Quint)
         end
 end
+Tab.SelectSub = STAGE.Tab_SelectSub_1
 
 function Tab:_Default()
         if not self.Default then self.Default = self:AddSubTab("General") end
@@ -1465,7 +1522,7 @@ function Tab:AddRightGroupbox(n, o) return self:_Default():AddGroupbox(n, "Right
 function SubTab:AddLeftGroupbox(n, o) return self:AddGroupbox(n, "Left", o) end
 function SubTab:AddRightGroupbox(n, o) return self:AddGroupbox(n, "Right", o) end
 
-function SubTab:AddGroupbox(name, side, opts)
+STAGE.SubTab_AddGroupbox_1 = function(self, name, side, opts)
         opts = opts or {}
         local column = (side == "Right") and self.Right or self.Left
         local box = setmetatable({ Name = name, Sub = self, Order = 0, Entries = {}, Collapsed = false }, BoxMT)
@@ -1501,6 +1558,7 @@ function SubTab:AddGroupbox(name, side, opts)
         table.insert(self.Groupboxes, box)
         return box
 end
+SubTab.AddGroupbox = STAGE.SubTab_AddGroupbox_1
 
 function Groupbox:SetTitle(t) self.TitleLabel.Text = t self.Name = t end
 function Groupbox:SetVisible(s) self.Frame.Visible = s end
@@ -2562,7 +2620,7 @@ local Rainbow = ColorSequence.new({
 })
 
 -- Color picker: the swatch sits on the row; the picker itself opens inline in its own space under the row.
-function Lib:_CreateColorPicker(owner, idx, info)
+STAGE.Lib__CreateColorPicker_1 = function(self, owner, idx, info)
         info = Merge({ Default = Color3.new(1, 1, 1), Transparency = nil, Rainbow = true }, info)
         local holder = AddonHolder(owner)
         local picker = NewObject("ColorPicker", idx, info, owner.Row)
@@ -2658,6 +2716,7 @@ function Lib:_CreateColorPicker(owner, idx, info)
         Display()
         return picker
 end
+Lib._CreateColorPicker = STAGE.Lib__CreateColorPicker_1
 
 local KeyModes = { "Always", "Toggle", "Hold" }
 
@@ -2789,7 +2848,7 @@ end)
 function Elements:AddColorPicker(idx, info) info = info or {} return self:AddLabel(info.Text or idx or "Color"):AddColorPicker(idx, info) end
 function Elements:AddKeyPicker(idx, info) info = info or {} return self:AddLabel(info.Text or idx or "Keybind"):AddKeyPicker(idx, info) end
 
-function Lib:CreateWatermark(cfg)
+STAGE.Lib_CreateWatermark_1 = function(self, cfg)
         cfg = Merge({ Title = nil, Position = UDim2.new(0.5, 0, 0, 8), ShowGame = true, ShowFPS = true, ShowPing = true }, cfg)
         local frame = New("Frame", { Name = "Watermark", AnchorPoint = Vector2.new(0.5, 0), Position = cfg.Position, Size = UDim2.fromOffset(0, 26), AutomaticSize = X, Theme = { BackgroundColor3 = "Bg" }, Parent = self.Gui })
         Corner(frame, 5) Stroke(frame) Pad(frame, 12, 0, 12, 0)
@@ -2819,8 +2878,9 @@ function Lib:CreateWatermark(cfg)
         Lib.Watermark = wm
         return wm
 end
+Lib.CreateWatermark = STAGE.Lib_CreateWatermark_1
 
-function Lib:CreateKeybindList(cfg)
+STAGE.Lib_CreateKeybindList_1 = function(self, cfg)
         cfg = Merge({ Position = UDim2.new(0, 10, 0.64, 0) }, cfg)
         local frame = New("Frame", { Name = "KeybindList", Position = cfg.Position, Size = UDim2.fromOffset(160, 0), AutomaticSize = Y, Visible = false,
                 Theme = { BackgroundColor3 = "Bg" }, Parent = self.Gui })
@@ -2857,6 +2917,7 @@ function Lib:CreateKeybindList(cfg)
         Lib.KeybindList = kl
         return kl
 end
+Lib.CreateKeybindList = STAGE.Lib_CreateKeybindList_1
 
 do
         local holder
@@ -2867,7 +2928,7 @@ do
                 return holder
         end
         local Kinds = { info = "Accent", success = "Good", error = "Bad", warn = "Warn" }
-        function Lib:Notify(a, b, c)
+        STAGE.Lib_Notify_1 = function(self, a, b, c)
                 local info = type(a) == "table" and a or { Text = a, Duration = b, Type = c }
                 info = Merge({ Title = nil, Text = "", Duration = 4, Type = "info" }, info)
                 if self.NotifyEnabled == false and info.Type ~= "error" then return end
@@ -2896,6 +2957,7 @@ do
                         wrapper:Destroy()
                 end)
         end
+        Lib.Notify = STAGE.Lib_Notify_1
         Lib.Toast = Lib.Notify
 end
 
@@ -2936,6 +2998,10 @@ function Lib:Prompt(cfg, cb)
                 Buttons = { { Text = cfg.Cancel }, { Text = cfg.Confirm, Primary = true, Callback = function(t) Safe(cb, t or "") end } } })
 end
 
+
+-- ---------------------------------------------------------------------
+-- SECTION 5 - ESP PREVIEW
+-- ---------------------------------------------------------------------
 local ESP = {}
 ESP.__index = ESP
 
@@ -3022,7 +3088,7 @@ local function ResolvePath(path)
 end
 Lib.ResolvePath = ResolvePath
 
-function Lib:CreateESPPreview(cfg)
+STAGE.Lib_CreateESPPreview_1 = function(self, cfg)
         if Lib.Preview and Lib.Preview.Alive then return Lib.Preview end
         cfg = Merge({ Title = "ESP Preview", Size = UDim2.fromOffset(280, 420), Box = true, BoxStyle = "Corner", BoxColor = WHITE, BoxFill = false, FillColor = Lib.Theme.Accent, FillTransparency = 0.82,
                 Name = true, NameColor = WHITE, Health = true, Distance = true, Tool = true, Rotate = true, RotateSpeed = 1, FOV = 26, Skeleton = true,
@@ -3177,6 +3243,7 @@ function Lib:CreateESPPreview(cfg)
         Lib.Preview = self
         return self
 end
+Lib.CreateESPPreview = STAGE.Lib_CreateESPPreview_1
 
 function ESP:_Layout()
         local f = self.Frame
@@ -3330,7 +3397,7 @@ function ESP:_BindTarget()
         end
 end
 
-function ESP:Rebuild()
+STAGE.ESP_Rebuild_1 = function(self)
         if self.Model then self.Model:Destroy() self.Model = nil end
         self.ChamParts, self.Pairs, self.Handles, self._lastCham = {}, {}, {}, nil
         local res = self:_Ensure(true)
@@ -3428,6 +3495,7 @@ function ESP:Rebuild()
         end
         self.Distance = ((size.Y / 0.64) / 2) / math.tan(fov / 2) + size.Z / 2
 end
+ESP.Rebuild = STAGE.ESP_Rebuild_1
 
 function ESP:_Project(p)
         local cam, S, off = self.Camera, self.S, self.Off
@@ -3437,7 +3505,7 @@ function ESP:_Project(p)
         return Vector2.new(off.X + (v.X / z / tanF + 1) / 2 * S, off.Y + (1 - v.Y / z / tanF) / 2 * S)
 end
 
-function ESP:_Step(dt)
+STAGE.ESP__Step_1 = function(self, dt)
         if not self.Alive or not self.Frame.Visible then return end
         local cfg, model = self.Config, self.Model
         local res = self:_Ensure()
@@ -3641,6 +3709,7 @@ function ESP:_Step(dt)
                 if lines and lines ~= "" then self.FlagsLabel.Text = lines end
         end
 end
+ESP._Step = STAGE.ESP__Step_1
 
 function ESP:SetOption(name, value)
         self.Config[name] = value
@@ -3695,6 +3764,10 @@ function Lib:GetPreviewTarget() return (self.Preview and self.Preview.Target) or
 -- { Name = ..., Health = ..., MaxHealth = ..., Distance = ..., Tool = ..., Flags = { ... } }
 function Lib:SetPreviewData(data) if self.Preview then self.Preview:SetData(data) end return self.Preview end
 
+
+-- ---------------------------------------------------------------------
+-- SECTION 6 - CHAT CORE (net, messages, rooms, friends, search)
+-- ---------------------------------------------------------------------
 local Chat = {}
 Chat.__index = Chat
 
@@ -3802,27 +3875,6 @@ function Lib:JoinFailed(place, job, label, result, detail)
         Lib:Dialog({ Title = "Teleport failed", Text = text, Buttons = buttons })
 end
 
-function Lib:JoinServer(place, job, label)
-        place, label = tonumber(place), label or "that server"
-        if not place or not job or job == "" then
-                Lib:Notify({ Title = "Join", Text = "There's no server to join.", Type = "warn" })
-                return
-        end
-        local mine = { place = place, job = job, label = label }
-        Lib._joining = mine
-        Lib:Notify({ Title = "Join", Text = "Teleporting to " .. label .. "...", Type = "info", Duration = 3 })
-        local ok, err = pcall(function() Teleport:TeleportToPlaceInstance(place, job, LocalPlayer) end)
-        if not ok then
-                Lib._joining = nil
-                Lib:JoinFailed(place, job, label, nil, tostring(err))
-                return
-        end
-        task.delay(30, function()
-                if Lib.Unloaded or Lib._joining ~= mine then return end
-                Lib._joining = nil
-                Lib:JoinFailed(place, job, label, nil, "The teleport never started. Roblox didn't respond.")
-        end)
-end
 
 pcall(function()
         Lib:Connect(Teleport.TeleportInitFailed, function(_, result, msg)
@@ -3928,7 +3980,7 @@ local function BuildChannels(src, globalRoom)
         return out
 end
 
-function Lib:CreateChat(cfg)
+STAGE.Lib_CreateChat_1 = function(self, cfg)
         cfg = Merge({ Title = "Chat", Url = nil, Room = "global", Channels = nil, PollInterval = 3.5, MaxMessages = 100, MaxLength = 200, Size = nil,
                 Placeholder = "Message..." }, cfg)
         cfg.Url = cfg.Url or Lib.DefaultChatUrl
@@ -4184,8 +4236,9 @@ function Lib:CreateChat(cfg)
         Lib.ChatObj = self
         return self
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_1
 
-function Chat:_RefreshChannel()
+STAGE.Chat__RefreshChannel_1 = function(self)
         if not self.ChLabel then return end
         local ch = self.Channels[self.ChIndex]
         if not ch then return end
@@ -4204,8 +4257,9 @@ function Chat:_RefreshChannel()
                 .. (#self.Channels > 1 and (" <font color='#" .. ToHex(Lib.Theme.Dim) .. "'>(" .. self.ChIndex .. "/" .. #self.Channels .. ")</font>") or "")
                 .. (others > 0 and (" <font color='#" .. ToHex(Lib.Theme.Bad) .. "'><b>● " .. (others > 9 and "9+" or tostring(others)) .. "</b></font>") or "")
 end
+Chat._RefreshChannel = STAGE.Chat__RefreshChannel_1
 
-function Chat:ChannelMenu()
+STAGE.Chat_ChannelMenu_1 = function(self)
         local items = {}
         local function Chan(i, ch, label)
                 local here = ch.id and tonumber(ch.id) == game.PlaceId
@@ -4262,8 +4316,9 @@ function Chat:ChannelMenu()
         end
         self:Menu(items, self.ChBtn)
 end
+Chat.ChannelMenu = STAGE.Chat_ChannelMenu_1
 
-function Chat:SetChannel(i)
+STAGE.Chat_SetChannel_1 = function(self, i)
         local ch = self.Channels[i]
         if not ch or i == self.ChIndex then return end
         local old = self.Channels[self.ChIndex]
@@ -4291,6 +4346,7 @@ function Chat:SetChannel(i)
                 self:Reconnect()
         end
 end
+Chat.SetChannel = STAGE.Chat_SetChannel_1
 
 function Chat:ScrollBottom()
         self.Stick = true
@@ -4310,12 +4366,13 @@ function Chat:_UpdateInput()
         input.TextEditable = editable
 end
 
-function Chat:SetStatus(state, text)
+STAGE.Chat_SetStatus_1 = function(self, state, text)
         local colors = { Connected = "Good", Connecting = "Warn", Offline = "Bad", ["No server"] = "Dim" }
         self.Pill.Text = text or state
         self.Dot.BackgroundColor3 = Lib.Theme[colors[state] or "Good"]
         self.State = state
 end
+Chat.SetStatus = STAGE.Chat_SetStatus_1
 
 function Chat:SetVisible(s) self.PanelObj:Set(s) end
 
@@ -4359,10 +4416,11 @@ function Chat:_Remove(id)
         item:Destroy()
 end
 
-function Chat:_ClearAll()
+STAGE.Chat__ClearAll_1 = function(self)
         for _, it in ipairs(self.Items) do it:Destroy() end
         self.Items, self.ByLid, self.ByBubble, self.LastUid, self.LastTs = {}, {}, {}, nil, nil
 end
+Chat._ClearAll = STAGE.Chat__ClearAll_1
 
 function Chat:_Flash(id)
         local b = self.ByBubble[id]
@@ -4381,7 +4439,7 @@ function Chat:_JumpTo(id)
         self:_Flash(id)
 end
 
-function Chat:Menu(items, anchor)
+STAGE.Chat_Menu_1 = function(self, items, anchor)
         local usable = {}
         for _, it in ipairs(items) do if it.Text and it.Text ~= "" then table.insert(usable, it) end end
         if #usable == 0 then return end
@@ -4410,6 +4468,7 @@ function Chat:Menu(items, anchor)
         menu.Position = UDim2.fromOffset(pos.X, pos.Y)
         Lib:OpenPopup(menu, function() menu:Destroy() end, typeof(anchor) == "Instance" and anchor or nil)
 end
+Chat.Menu = STAGE.Chat_Menu_1
 
 function Chat:Prefill(text) self.Input.Text = text self.Input:CaptureFocus() end
 
@@ -4542,7 +4601,7 @@ function Chat:AddGroup(g)
 end
 
 -- every /poll carries the DMs + groups this account belongs to; merge them into the tab list
-function Chat:_SyncRooms(dms, groups)
+STAGE.Chat__SyncRooms_1 = function(self, dms, groups)
         local dms, groups = type(dms) == "table" and dms or {}, type(groups) == "table" and groups or {}
         local changed = false
         for _, d in ipairs(dms) do
@@ -4578,27 +4637,9 @@ function Chat:_SyncRooms(dms, groups)
         end
         if changed then self:_RefreshChannel() end
 end
+Chat._SyncRooms = STAGE.Chat__SyncRooms_1
 
 -- open (or switch to) a DM with someone
-function Chat:OpenDM(uid, name, display)
-        uid = tonumber(uid)
-        if not uid then return end
-        local room = self:DMRoom(uid)
-        if not room then return end
-        local idx = self:_RoomIndex(room)
-        if not idx then
-                self:AddDM(uid, name, display)
-                idx = self:_RoomIndex(room)
-        end
-        -- introduce the DM to the relay (it stores both profiles so the other side sees it on their next poll)
-        task.spawn(function()
-                local q = { after = -1, peer = uid }
-                if name and name ~= "" then q.peer_name = tostring(name) end
-                if display and display ~= "" then q.peer_display = tostring(display) end
-                self:_Do("/poll", q, nil, nil, room)
-        end)
-        if idx then self:SetChannel(idx) end
-end
 
 function Chat:PickUser(cb, title)
         if type(cb) ~= "function" then return end
@@ -4606,7 +4647,7 @@ function Chat:PickUser(cb, title)
 end
 
 -- create a group chat: name it, pick up to 9 people (10 with you), done
-function Chat:NewGroup(preselect)
+STAGE.Chat_NewGroup_1 = function(self, preselect)
         local picked = {}
         if type(preselect) == "table" then
                 if preselect.uid then picked[tostring(preselect.uid)] = preselect
@@ -4702,32 +4743,9 @@ function Chat:NewGroup(preselect)
         end)
         Lib:OpenPopup(frame, function() if frame.Parent then frame:Destroy() end end)
 end
+Chat.NewGroup = STAGE.Chat_NewGroup_1
 
 -- gid = nil: pick which group (or make a new one). gid set: pick who to invite into it.
-function Chat:InviteToGroup(gid, preselect)
-        local groups = {}
-        for _, ch in ipairs(self.Channels) do if ch.kind == "grp" then table.insert(groups, ch) end end
-        if not gid then
-                if #groups == 0 then self:NewGroup(preselect) return end
-                local items = {}
-                for _, g in ipairs(groups) do
-                        table.insert(items, { Text = "«" .. Short(g.name, 15) .. "»", Callback = function() self:InviteToGroup(g.gid, preselect) end })
-                end
-                table.insert(items, { Text = "New group with them...", Callback = function() self:NewGroup(preselect) end })
-                self:Menu(items, self.LastPtr)
-                return
-        end
-        self:PickUser(function(u)
-                task.spawn(function()
-                        local d = Decode(self:_Do("/group/invite", nil, "POST", HttpService:JSONEncode({ id = gid, uid = tonumber(u.uid) })))
-                        if d and d.ok then
-                                Lib:Notify({ Title = "Group chat", Text = "Invited " .. tostring(u.display or u.name) .. ".", Type = "success", Duration = 3 })
-                        else
-                                Lib:Notify({ Title = "Group chat", Text = (d and d.error) or "Couldn't invite them.", Type = "error" })
-                        end
-                end)
-        end, "Invite who?")
-end
 
 function Chat:RenameGroup(gid)
         if not gid then return end
@@ -4750,30 +4768,8 @@ function Chat:RenameGroup(gid)
         end)
 end
 
-function Chat:MessageMenu(msg)
-        local items = {}
-        local name = tostring(msg.display ~= "" and msg.display or msg.name or "?")
-        local mine = tostring(msg.uid) == tostring(LocalPlayer.UserId)
-        table.insert(items, { Text = "View profile", Callback = function() self:ShowProfile(msg) end })
-        if msg.id then table.insert(items, { Text = "Reply", Callback = function() self:SetReply({ id = msg.id, name = name, text = tostring(msg.text ~= "" and msg.text or (msg.cfg and "[config]" or "[image]")):sub(1, 70) }) end }) end
-        if mine and msg.id then table.insert(items, { Text = "Edit message", Callback = function() self:EditMessage(msg) end }) end
-        table.insert(items, { Text = "Mention", Callback = function() self:Prefill(self.Input.Text .. "@" .. tostring(msg.name) .. " ") end })
-        if type(setclipboard) == "function" and tostring(msg.text or "") ~= "" then table.insert(items, { Text = "Copy text", Callback = function() setclipboard(tostring(msg.text)) end }) end
-        local link = tostring(msg.text or ""):match("https?://[^%s<>\"]+")
-        if link and type(setclipboard) == "function" then
-                link = link:gsub("[%.,;:!%?%)%]]+$", "")
-                table.insert(items, { Text = "Copy link", Callback = function() Copy(link, "Link copied") end })
-        end
-        if not mine and msg.uid then
-                local blocked = Lib:IsBlocked(msg.uid)
-                table.insert(items, { Text = blocked and "Unblock user" or "Block user", Danger = not blocked, Callback = function()
-                        if blocked then Lib:Unblock(msg.uid) else Lib:Block(msg.uid, name) end
-                end })
-        end
-        self:Menu(items, self.LastPtr)
-end
 
-function Chat:UserMenu(user, anchor)
+STAGE.Chat_UserMenu_1 = function(self, user, anchor)
         local name = tostring(user.display or user.name)
         local items = { { Text = "View profile", Callback = function() self:ShowProfile(user) end },
                 { Text = "Mention", Callback = function() self:Prefill(self.Input.Text .. "@" .. tostring(user.name) .. " ") end } }
@@ -4786,11 +4782,12 @@ function Chat:UserMenu(user, anchor)
         end
         self:Menu(items, anchor)
 end
+Chat.UserMenu = STAGE.Chat_UserMenu_1
 
 local ProfileCache = {}
 
 -- Click an avatar: account info, game info and a join button (needs place/job from the chat server, see notes).
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_1 = function(self, u)
         local uid = tonumber(u.uid)
         if not uid then return end
         local info = {}
@@ -4958,6 +4955,7 @@ function Chat:ShowProfile(u)
         })
         BtnRow({ { Text = "Close", Func = Close } })
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_1
 
 function Chat:Announce(msg)
         self.Counter = self.Counter + 1
@@ -5007,7 +5005,7 @@ function Chat:_MentionKind(w)
         end
 end
 
-function Chat:_Rich(text)
+STAGE.Chat__Rich_1 = function(self, text)
         local s = Esc(text):gsub("@([%w_]+)", function(w)
                 local k = self:_MentionKind(w)
                 if k == "me" or k == "everyone" then return "<font color='#" .. Hex("Warn") .. "'><b>@" .. w .. "</b></font>" end
@@ -5017,14 +5015,10 @@ function Chat:_Rich(text)
         s = s:gsub("(https?://[^%s<>]+)", function(u) return "<font color='#" .. Hex("Accent") .. "'><u>" .. u .. "</u></font>" end)
         return s
 end
+Chat._Rich = STAGE.Chat__Rich_1
 
-function Chat:_BodyText(meta)
-        local t = self:_Rich(meta.txt)
-        if meta.edited then t = t .. " <font color='#" .. Hex("Dim") .. "' size='10'>(edited)</font>" end
-        return t
-end
 
-function Chat:_Pings(msg)
+STAGE.Chat__Pings_1 = function(self, msg)
         local me = tostring(LocalPlayer.UserId)
         if tostring(msg.uid) == me then return false end
         if type(msg.reply) == "table" and msg.reply.uid and tostring(msg.reply.uid) == me then return true end
@@ -5033,9 +5027,10 @@ function Chat:_Pings(msg)
         end
         return false
 end
+Chat._Pings = STAGE.Chat__Pings_1
 
 -- Your messages sit on the right in accent bubbles; everyone else's sit on the left with an avatar.
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_1 = function(self, msg)
         if msg.id and self.Seen[msg.id] then return nil end
         if msg.id then self.Seen[msg.id] = true end
         local t = msg.type or "msg"
@@ -5174,8 +5169,9 @@ function Chat:AddMessage(msg)
         if self.SearchOpen and self.SearchText ~= "" then self:ApplySearch() end
         return mine
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_1
 
-function Chat:_Do(path, query, method, body, room)
+STAGE.Chat__Do_1 = function(self, path, query, method, body, room)
         local cfg = self.Config
         local q = { "room=" .. UrlEncode(room or self.Room), "uid=" .. UrlEncode(LocalPlayer.UserId), "name=" .. UrlEncode(LocalPlayer.Name), "display=" .. UrlEncode(LocalPlayer.DisplayName) }
         if Lib.ShareServer ~= false then
@@ -5189,8 +5185,9 @@ function Chat:_Do(path, query, method, body, room)
         if not ok then return nil end
         return res
 end
+Chat._Do = STAGE.Chat__Do_1
 
-function Chat:_ApplyEdit(ev)
+STAGE.Chat__ApplyEdit_1 = function(self, ev)
         local item = self.ByLid[ev.target]
         local meta = item and self.Meta[item]
         if not meta then return end
@@ -5202,6 +5199,7 @@ function Chat:_ApplyEdit(ev)
         meta.hl = false
         if self.SearchOpen and self.SearchText ~= "" then self:ApplySearch(true) end
 end
+Chat._ApplyEdit = STAGE.Chat__ApplyEdit_1
 
 function Chat:EditMessage(msg)
         Lib:Prompt({ Title = "Edit message", Text = "", Default = tostring(msg.text or ""), Confirm = "Save" }, function(t)
@@ -5217,24 +5215,6 @@ function Chat:EditMessage(msg)
 end
 
 -- images: downloaded from the relay, cached in Aether/cache, shown with getcustomasset
-function Chat:LoadImage(img, cb)
-        local cached = Lib.ImgAssets[img.id]
-        if cached then cb(cached) return end
-        if not (FsOk() and (getcustomasset or getsynasset)) then cb(nil, "your executor can't show images") return end
-        task.spawn(function()
-                local path = CachePath(img.id, img.mime)
-                local have = false
-                pcall(function() have = isfile(path) end)
-                if not have then
-                        local d = Decode(self:_Do("/img", { id = img.id }))
-                        if not (d and d.ok and d.data) then cb(nil, (d and d.error) or "download failed") return end
-                        local okd, bytes = pcall(B64Decode, d.data)
-                        if not okd or not pcall(writefile, path, bytes) then cb(nil, "couldn't save it") return end
-                end
-                local asset = CustomAsset(path)
-                if asset then Lib.ImgAssets[img.id] = asset cb(asset) else cb(nil, "couldn't open it") end
-        end)
-end
 
 function Chat:ViewImage(asset, w, h)
         local dim = New("TextButton", { Text = "", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.25, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 100, Parent = Lib.Overlay })
@@ -5249,7 +5229,7 @@ function Chat:ViewImage(asset, w, h)
 end
 
 -- link previews: the relay fetches the page (so your IP never touches the site) and returns title / description
-function Chat:LoadPreview(parent, url, order)
+STAGE.Chat_LoadPreview_1 = function(self, parent, url, order)
         if Lib.LinkPreviews == false then return end
         task.spawn(function()
                 local d = Lib.PreviewCache[url]
@@ -5276,17 +5256,19 @@ function Chat:LoadPreview(parent, url, order)
                 Lib:AddTooltip(card, "Click to copy the link")
         end)
 end
+Chat.LoadPreview = STAGE.Chat_LoadPreview_1
 
 -- image search: the one and only way to attach images - it searches the internet (Openverse + Wikimedia,
 -- GIFs included when the worker finds them; Roblox shows GIFs as a still frame).
-function Chat:PickSearch()
+STAGE.Chat_PickSearch_1 = function(self)
         Lib:Prompt({ Title = "Search images", Text = "Searches the internet for pictures and GIFs. Tap a result to send it.", Placeholder = "cats, sword gif, blox fruits...", Confirm = "Search" }, function(q)
                 q = Trim(q)
                 if q ~= "" then self:ShowResults(q) end
         end)
 end
+Chat.PickSearch = STAGE.Chat_PickSearch_1
 
-function Chat:ShowResults(q)
+STAGE.Chat_ShowResults_1 = function(self, q)
         Lib:Notify({ Title = "Images", Text = "Searching...", Type = "info", Duration = 2 })
         task.spawn(function()
                 local d = Decode(self:_Do("/search", { q = q }))
@@ -5348,8 +5330,9 @@ function Chat:ShowResults(q)
                 end
         end)
 end
+Chat.ShowResults = STAGE.Chat_ShowResults_1
 
-function Chat:SendImage(payload)
+STAGE.Chat_SendImage_1 = function(self, payload)
         if self.Blocked then return end
         local caption = Trim(self.Input.Text)
         local replyId = self.ReplyTo and self.ReplyTo.id or nil
@@ -5365,38 +5348,11 @@ function Chat:SendImage(payload)
                 self:_PollOnce()
         end)
 end
+Chat.SendImage = STAGE.Chat_SendImage_1
 
 -- unread badges for channels you are not viewing (cheap "peek" requests, no presence)
-function Chat:_StartPeeking()
-        if self._peeking or #self.Channels < 2 or not self.Request or not self.Config.Url then return end
-        self._peeking = true
-        task.spawn(function()
-                while not Lib.Unloaded do
-                        task.wait(self.PanelObj.Enabled and 12 or 25)
-                        if self.Alive and not self.Blocked then
-                                local changed = false
-                                for i, ch in ipairs(self.Channels) do
-                                        if i ~= self.ChIndex then
-                                                local d = Decode(self:_Do("/poll", { peek = 1, after = ch.read or -1 }, nil, nil, ch.room))
-                                                if d and d.ok then
-                                                        if ch.read == nil then
-                                                                ch.read = d.last or 0
-                                                        elseif (d.count or 0) ~= (ch.unread or 0) then
-                                                                if (d.count or 0) > (ch.unread or 0) and not self.PanelObj._shown and self.PanelObj.RailButton then self.PanelObj.RailButton:AddBadge() end
-                                                                ch.unread = d.count or 0
-                                                                changed = true
-                                                        end
-                                                end
-                                                task.wait(0.3)
-                                        end
-                                end
-                                if changed then self:_RefreshChannel() end
-                        end
-                end
-        end)
-end
 
-function Chat:Send(text)
+STAGE.Chat_Send_1 = function(self, text)
         text = Trim(text or "")
         if text == "" or self.Blocked then return end
         if os.clock() - self.LastSend < 0.8 then self:System("Slow down a little.") return end
@@ -5415,6 +5371,7 @@ function Chat:Send(text)
                 self:_PollOnce()
         end)
 end
+Chat.Send = STAGE.Chat_Send_1
 
 function Chat:_Stop(text, kind)
         self.Alive = false
@@ -5513,7 +5470,7 @@ end
 
 function Chat:Destroy() self.Alive = false if self.Frame then self.Frame:Destroy() end end
 
-function Chat:_Relayout()
+STAGE.Chat__Relayout_1 = function(self)
         local sOff = self.SearchOpen and 28 or 0
         local pinOn = self.Pinned[self.PinIdx] ~= nil
         self.Top = self.BaseTop + sOff + (pinOn and 32 or 0)
@@ -5524,6 +5481,7 @@ function Chat:_Relayout()
         self.NotifPanel.Position, self.NotifPanel.Size = pos, size
         self.Jump.Position = UDim2.new(0.5, 0, 1, -(self.ListBottom + reply + 6))
 end
+Chat._Relayout = STAGE.Chat__Relayout_1
 
 function Chat:ToggleSearch(open)
         self.SearchOpen = open and true or false
@@ -5571,7 +5529,7 @@ function Chat:_JumpItem(item)
 end
 
 -- Searching highlights matches in place and lets you step through them. "from:name" limits it to one author.
-function Chat:ApplySearch(keepIdx)
+STAGE.Chat_ApplySearch_1 = function(self, keepIdx)
         local raw = self.SearchText or ""
         local author = raw:match("from:(%S+)")
         local q = Trim((raw:gsub("from:%S+", ""))):lower()
@@ -5618,6 +5576,7 @@ function Chat:ApplySearch(keepIdx)
                 if not keepIdx then self:_JumpItem(hits[self.SearchIdx]) end
         end
 end
+Chat.ApplySearch = STAGE.Chat_ApplySearch_1
 
 function Chat:SearchStep(d)
         local n = #self.SearchHits
@@ -5639,7 +5598,7 @@ function Chat:_IsPinned(id)
         return false
 end
 
-function Chat:_RefreshPin()
+STAGE.Chat__RefreshPin_1 = function(self)
         local p = self.Pinned[self.PinIdx]
         self.PinBar.Visible = p ~= nil
         if not p then return end
@@ -5648,6 +5607,7 @@ function Chat:_RefreshPin()
         self.PinCount.Text = #self.Pinned > 1 and (self.PinIdx .. "/" .. #self.Pinned) or ""
         self.PinX.Button.Visible = false
 end
+Chat._RefreshPin = STAGE.Chat__RefreshPin_1
 
 function Chat:GotoPin()
         local p = self.Pinned[self.PinIdx]
@@ -5721,67 +5681,6 @@ end
 
 -- Online list: searchable, and capped so 100+ players can't turn it into a wall of names.
 -- Pass { Title = ..., Callback = fn } to turn it into a picker (new DMs, group invites).
-function Chat:ShowUsers(pick)
-        local all = {}
-        for _, u in ipairs(self.Users or {}) do table.insert(all, u) end
-        table.sort(all, function(a, b)
-                return tostring(a.display or a.name):lower() < tostring(b.display or b.name):lower()
-        end)
-        local total = #all
-        local rh, w, MAXSHOW, sc = H(26), 230, 40, Lib.Scale
-        local searchable = total > 8
-        local top = 28 + (searchable and 32 or 0)
-        local h = top + math.min(math.max(total, 1), 8) * (rh + 2) + 8
-        local frame = Sink(New("Frame", { Size = UDim2.fromOffset(w, h), BackgroundTransparency = 0, ZIndex = 85, Theme = { BackgroundColor3 = "Surface" }, Parent = Lib.Overlay }))
-        Corner(frame, 6) Stroke(frame, "Stroke", 1, 0)
-        New("UIScale", { Scale = sc, Parent = frame })
-        New("TextLabel", { Text = (type(pick) == "table" and pick.Title) or "Online · " .. total, Font = Lib.FontBold, TextSize = 12, Size = UDim2.new(1, -16, 0, 24),
-                Position = UDim2.fromOffset(10, 2), TextXAlignment = LEFT, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 86, Parent = frame })
-        local box
-        if searchable then
-                local sb = New("Frame", { Size = UDim2.new(1, -16, 0, 24), Position = UDim2.fromOffset(8, 28), BackgroundTransparency = 0, ZIndex = 86, Theme = { BackgroundColor3 = "Field" }, Parent = frame })
-                Corner(sb, 4)
-                box = New("TextBox", { Text = "", PlaceholderText = "Search players...", PlaceholderColor3 = Lib.Theme.Dim, TextSize = 12, Size = UDim2.new(1, -16, 1, 0), Position = UDim2.fromOffset(8, 0),
-                        TextXAlignment = LEFT, ZIndex = 87, Parent = sb })
-        end
-        local list = New("ScrollingFrame", { Size = UDim2.new(1, -8, 1, -(top + 4)), Position = UDim2.fromOffset(4, top), AutomaticCanvasSize = Y, ScrollBarThickness = 2, ZIndex = 86, Parent = frame })
-        List(list, 2)
-        local function Build()
-                for _, c in ipairs(list:GetChildren()) do if not c:IsA("UIListLayout") then c:Destroy() end end
-                local q = box and box.Text:lower() or ""
-                local shown, matched = 0, 0
-                for _, u in ipairs(all) do
-                        if q == "" or (tostring(u.name) .. " " .. tostring(u.display or "")):lower():find(q, 1, true) then
-                                matched = matched + 1
-                                if shown < MAXSHOW then
-                                        shown = shown + 1
-                                        local b = New("TextButton", { Text = "", Size = UDim2.new(1, 0, 0, rh), LayoutOrder = shown, ZIndex = 87, BackgroundTransparency = 1, BackgroundColor3 = Lib.Theme.FieldHover, Parent = list })
-                                        Corner(b, 4)
-                                        New("TextLabel", { Text = RichEsc(u.display or u.name) .. " <font color='#" .. ToHex(Lib.Theme.Dim) .. "'>@" .. RichEsc(u.name) .. "</font>", RichText = true, TextSize = 12,
-                                                Size = UDim2.new(1, -16, 1, 0), Position = UDim2.fromOffset(9, 0), TextXAlignment = LEFT, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 88, Parent = b })
-                                        b.MouseEnter:Connect(function() Tween(b, { BackgroundTransparency = 0.3 }, 0.06) end)
-                                        b.MouseLeave:Connect(function() Tween(b, { BackgroundTransparency = 1 }, 0.08) end)
-                                        if type(pick) == "table" and type(pick.Callback) == "function" then
-                                                Press(b, function() Lib:ClosePopup() Safe(pick.Callback, u) end)
-                                        else
-                                                Press(b, function() Lib:ClosePopup() self:ShowProfile(u) end)
-                                        end
-                                end
-                        end
-                end
-                if matched == 0 then
-                        New("TextLabel", { Text = "No players match", TextSize = 12, Size = UDim2.new(1, 0, 0, rh), ZIndex = 87, Theme = { TextColor3 = "Dim" }, Parent = list })
-                elseif matched > shown then
-                        New("TextLabel", { Text = "+" .. (matched - shown) .. " more - search to narrow down", TextSize = 11, Size = UDim2.new(1, 0, 0, rh), LayoutOrder = 1000, ZIndex = 87, Theme = { TextColor3 = "Dim" }, Parent = list })
-                end
-        end
-        if box then box:GetPropertyChangedSignal("Text"):Connect(Build) end
-        Build()
-        local pos, hh = PlaceBelow(self.Pill, w * sc, h * sc, 6, true)
-        frame.Position = UDim2.fromOffset(pos.X, pos.Y)
-        frame.Size = UDim2.fromOffset(w, hh / sc)
-        Lib:OpenPopup(frame, function() frame:Destroy() end, self.Pill)
-end
 
 local function Ago(ms)
         if not ms or ms <= 0 then return "a while ago" end
@@ -5801,7 +5700,7 @@ end
 
 -- ── people browser: search box + scope chips + paged list, fed by the relay's /users endpoint ──────────
 -- o: Parent, Position, Size, Z, Scopes = { {"online","Online"}, ... }, Scope, OnClick(u, refresh), Mark(u) -> bool, Extra(u) -> string, Exclude = { [uid] = true }
-function Chat:PeopleBrowser(o)
+STAGE.Chat_PeopleBrowser_1 = function(self, o)
         local z, rh = o.Z or 90, H(30)
         local root = New("Frame", { Size = o.Size, Position = o.Position or UDim2.new(), BackgroundTransparency = 1, ZIndex = z, Parent = o.Parent })
         local sb = New("Frame", { Size = UDim2.new(1, 0, 0, H(26)), BackgroundTransparency = 0, ZIndex = z, Theme = { BackgroundColor3 = "Field" }, Parent = root })
@@ -5898,28 +5797,9 @@ function Chat:PeopleBrowser(o)
         Load(false)
         return { Root = root, Reload = function() Load(false) end, Refresh = Refresh, Box = box }
 end
+Chat.PeopleBrowser = STAGE.Chat_PeopleBrowser_1
 
 -- online list / person picker: search box, paging, scopes. No more 400-name wall.
-function Chat:ShowUsers(pick)
-        local isPick = type(pick) == "table" and type(pick.Callback) == "function"
-        local w, h, sc = 280, H(400), Lib.Scale
-        local frame = Sink(New("Frame", { Size = UDim2.fromOffset(w, h), BackgroundTransparency = 0, ZIndex = 85, Theme = { BackgroundColor3 = "Surface" }, Parent = Lib.Overlay }))
-        Corner(frame, 6) Stroke(frame, "Stroke", 1, 0)
-        New("UIScale", { Scale = sc, Parent = frame })
-        New("TextLabel", { Text = isPick and (pick.Title or "Pick someone") or ("Online · " .. tostring(self.Online or 0)), Font = Lib.FontBold, TextSize = 12,
-                Size = UDim2.new(1, -16, 0, 24), Position = UDim2.fromOffset(10, 4), TextXAlignment = LEFT, ZIndex = 86, Parent = frame })
-        self:PeopleBrowser({ Parent = frame, Position = UDim2.fromOffset(8, 30), Size = UDim2.new(1, -16, 1, -38), Z = 86,
-                Scopes = { { "online", "Online" }, { "friends", "Friends" }, { "all", "Everyone" } },
-                Scope = (isPick and #self.Friends.friends > 0) and "friends" or "online",
-                OnClick = function(u)
-                        Lib:ClosePopup()
-                        if isPick then Safe(pick.Callback, u) else self:ShowProfile(u) end
-                end })
-        local pos, hh = PlaceBelow(self.Pill, w * sc, h * sc, 6, true)
-        frame.Position = UDim2.fromOffset(pos.X, pos.Y)
-        frame.Size = UDim2.fromOffset(w, hh / sc)
-        Lib:OpenPopup(frame, function() frame:Destroy() end, self.Pill)
-end
 
 -- ── user lookup by name / id (works for offline people) ──────────────────────────────────────────────
 function Chat:ResolveUser(text, cb)
@@ -5977,7 +5857,7 @@ function Chat:OpenDM(uid, name, display)
 end
 
 -- same as the old one, but safe when the current channel was just removed
-function Chat:SetChannel(i)
+STAGE.Chat_SetChannel_2 = function(self, i)
         local ch = self.Channels[i]
         if not ch or i == self.ChIndex then return end
         local old = self.Channels[self.ChIndex]
@@ -6005,9 +5885,10 @@ function Chat:SetChannel(i)
                 self:Reconnect()
         end
 end
+Chat.SetChannel = STAGE.Chat_SetChannel_2
 
 -- the relay now sends unread counts + last message for every DM / group, so no more peeking at them
-function Chat:_SyncRooms(dms, groups)
+STAGE.Chat__SyncRooms_2 = function(self, dms, groups)
         dms = type(dms) == "table" and dms or {}
         groups = type(groups) == "table" and groups or {}
         self.HiddenDMs = self.HiddenDMs or {}
@@ -6087,6 +5968,7 @@ function Chat:_SyncRooms(dms, groups)
         if removedAny then self:SaveConvos() end -- keep the saved conversation list in step with the server's
         if changed then self:_RefreshChannel() end
 end
+Chat._SyncRooms = STAGE.Chat__SyncRooms_2
 
 -- unread badges only for public channels now (DMs + groups come with the poll)
 function Chat:_StartPeeking()
@@ -6118,7 +6000,7 @@ function Chat:_StartPeeking()
         end)
 end
 
-function Chat:ChannelMenu()
+STAGE.Chat_ChannelMenu_2 = function(self)
         local items = {}
         local function Chan(i, ch, label)
                 local here = ch.id and tonumber(ch.id) == game.PlaceId
@@ -6183,9 +6065,10 @@ function Chat:ChannelMenu()
         end
         self:Menu(items, self.ChBtn)
 end
+Chat.ChannelMenu = STAGE.Chat_ChannelMenu_2
 
 -- group creation with search + friends scope
-function Chat:NewGroup(preselect)
+STAGE.Chat_NewGroup_2 = function(self, preselect)
         local picked = {}
         if type(preselect) == "table" then
                 if preselect.uid then picked[tostring(preselect.uid)] = preselect
@@ -6259,6 +6142,7 @@ function Chat:NewGroup(preselect)
         Update()
         Lib:OpenPopup(frame, function() if frame.Parent then frame:Destroy() end end)
 end
+Chat.NewGroup = STAGE.Chat_NewGroup_2
 
 -- ── friends ──────────────────────────────────────────────────────────────────────────────────────────
 function Chat:FriendState(uid)
@@ -6297,7 +6181,7 @@ function Chat:RefreshFriends(cb)
 end
 
 -- every poll carries { ver, incoming, online }: a new `ver` means your friend data changed, so the full list is re-fetched
-function Chat:_SyncFriends(fr)
+STAGE.Chat__SyncFriends_1 = function(self, fr)
         local F = self.Friends
         local sig = table.concat(fr.online or {}, ",")
         local onlineChanged = sig ~= F.sig
@@ -6322,6 +6206,7 @@ function Chat:_SyncFriends(fr)
         self:_UpdateFriendBadge()
         if onlineChanged and self.FriendsUI and self.FriendsUI.Alive() then self.FriendsUI.Render() end
 end
+Chat._SyncFriends = STAGE.Chat__SyncFriends_1
 
 -- action: request | accept | decline | cancel | remove
 function Chat:Friend(action, u, cb)
@@ -6360,7 +6245,7 @@ function Chat:_ProfileFriendRow(BtnRow, uid, name, display)
         end } })
 end
 
-function Chat:ShowFriends(startTab)
+STAGE.Chat_ShowFriends_1 = function(self, startTab)
         if self.FriendsUI and self.FriendsUI.Alive() then self.FriendsUI.Close() end
         local F, Z = self.Friends, 90
         local W, HH = 330, H(440)
@@ -6539,6 +6424,7 @@ function Chat:ShowFriends(startTab)
         Show(ui.tab)
         self:RefreshFriends()
 end
+Chat.ShowFriends = STAGE.Chat_ShowFriends_1
 
 -- ── images ───────────────────────────────────────────────────────────────────────────────────────────
 -- raw download from /imgraw (no base64, so big images are fine). Falls back to the old JSON route.
@@ -6569,7 +6455,7 @@ function Chat:LoadImage(img, cb)
 end
 
 -- image search window: refine the search without closing, GIF toggle, "more results", thumbnails come through the relay
-function Chat:ShowResults(q)
+STAGE.Chat_ShowResults_2 = function(self, q)
         local canThumb = FsOk() and (getcustomasset or getsynasset) ~= nil
         local dim = New("TextButton", { Text = "", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.5, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 100, Parent = Lib.Overlay })
         local card = Sink(New("Frame", { Size = UDim2.fromOffset(360, 440), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), ZIndex = 101,
@@ -6676,6 +6562,7 @@ function Chat:ShowResults(q)
         end)
         if st.q ~= "" then Run(1) end
 end
+Chat.ShowResults = STAGE.Chat_ShowResults_2
 
 Lib.HasFS = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
         and type(listfiles) == "function" and type(makefolder) == "function" and type(isfolder) == "function"
@@ -6748,6 +6635,10 @@ function Lib:ResetAll()
         end
 end
 
+
+-- ---------------------------------------------------------------------
+-- SECTION 7 - PERSISTENCE: CONFIGS, AUTOLOAD, PINS
+-- ---------------------------------------------------------------------
 function Lib:SaveConfig(name)
         if not self.HasFS then return false, "Your executor has no file functions." end
         name = Sanitize(name or "")
@@ -7036,51 +6927,11 @@ function Lib:ImportConfig(name, data)
 end
 
 -- upload, then post a message that references it (same two-step flow as images)
-function Chat:ShareConfig(name, data)
-        if self.Blocked or not self.Request then return end
-        if os.clock() - self.LastSend < 0.8 then self:System("Slow down a little.") return end
-        local json = HttpService:JSONEncode(data)
-        if #json > 60000 then Lib:Notify({ Title = "Config", Text = "That config is too big to share.", Type = "error" }) return end
-        self.LastSend = os.clock()
-        local caption = Trim(self.Input.Text)
-        local replyId = self.ReplyTo and self.ReplyTo.id or nil
-        Lib:Notify({ Title = "Config", Text = "Sharing...", Type = "info", Duration = 2 })
-        task.spawn(function()
-                local d = Decode(self:_Do("/cfgup", nil, "POST", HttpService:JSONEncode({ name = name, data = json })))
-                if not (d and d.ok and d.id) then self:System((d and d.error) or "Couldn't share the config. Is your worker updated?") return end
-                self.Input.Text = ""
-                self:SetReply(nil)
-                self.Stick = true
-                local r = Decode(self:_Do("/send", nil, "POST", HttpService:JSONEncode({ text = caption:sub(1, self.Config.MaxLength), replyTo = replyId, cfg = d.id })))
-                if not (r and r.ok) then self:System((r and r.error) or "Couldn't post the config.") return end
-                self:_PollOnce()
-                Lib:Notify({ Title = "Config", Text = "Shared «" .. name .. "» in chat.", Type = "success", Duration = 2.5 })
-        end)
-end
 
 -- shares the selected saved config, or your current settings if none is selected
-function Lib:ShareConfigToChat(saved)
-        local chat = self.ChatObj
-        if not chat or not chat.Alive then self:Notify({ Title = "Config", Text = "Open the chat first.", Type = "warn" }) return end
-        local data, name
-        if saved and saved ~= "" then
-                name = Sanitize(saved)
-                local ok, raw = pcall(function() return readfile(CPath(name)) end)
-                local dec, d = false, nil
-                if ok then dec, d = pcall(HttpService.JSONDecode, HttpService, raw) end
-                if not (dec and type(d) == "table") then self:Notify({ Title = "Config", Text = "Couldn't read that config.", Type = "error" }) return end
-                data = d
-        else
-                data = self:SerializeConfig()
-                local o = self.Options.__ConfigName
-                name = Sanitize(o and o.Value or "")
-                if name == "" then name = "Shared config" end
-        end
-        chat:ShareConfig(name, data)
-end
 
 -- the card inside a chat bubble
-function Lib:_BuildConfigCard(chat, parent, cfg, order)
+STAGE.Lib__BuildConfigCard_1 = function(self, chat, parent, cfg, order)
         local id = tostring(cfg.id or "")
         local card = New("Frame", { Name = "ConfigCard", Size = UDim2.new(1, 0, 0, 50), LayoutOrder = order, BackgroundTransparency = 0.35, Theme = { BackgroundColor3 = "Bg" }, Parent = parent })
         Corner(card, 6)
@@ -7139,6 +6990,7 @@ function Lib:_BuildConfigCard(chat, parent, cfg, order)
         end)
         Lib:AddTooltip(card, "Copy adds it to your saved configs. It doesn't apply it.")
 end
+Lib._BuildConfigCard = STAGE.Lib__BuildConfigCard_1
 
 function Lib:SetAutoload(name)
         if not self.HasFS then return false end
@@ -7152,13 +7004,14 @@ function Lib:GetAutoload()
         if ok and c and c ~= "" then return c end
 end
 
-function Lib:LoadAutoload()
+STAGE.Lib_LoadAutoload_1 = function(self)
         local name = self:GetAutoload()
         if not name then return false end
         local ok = self:LoadConfig(name)
         if ok then self:Notify({ Title = "Config", Text = "Autoloaded " .. name, Type = "success" }) end
         return ok
 end
+Lib.LoadAutoload = STAGE.Lib_LoadAutoload_1
 
 Lib.Presets = {
         Blue = Color3.fromRGB(116, 148, 242), Teal = Color3.fromRGB(86, 182, 170), Violet = Color3.fromRGB(139, 92, 246),
@@ -7167,7 +7020,11 @@ Lib.Presets = {
 }
 
 
-function Lib:BuildSettingsTab(window)
+-- ---------------------------------------------------------------------
+-- SECTION 8 - SETTINGS TAB BUILDER (base) + UNLOAD
+-- ---------------------------------------------------------------------
+
+STAGE.Lib_BuildSettingsTab_1 = function(self, window)
         local tab = window:AddTab("Settings", "settings")
         local ui = tab:AddSubTab("Interface")
         local menu = ui:AddLeftGroupbox("Menu", { Icon = "layout-panel-left" })
@@ -7220,25 +7077,11 @@ function Lib:BuildSettingsTab(window)
         look:AddSlider("PtrOffset", { Text = "Cursor offset (Y)", Min = -80, Max = 80, Default = 0, Suffix = "px", IgnoreConfig = true,
                 Tooltip = "Only if clicks land away from your cursor. It auto-calibrates, this is a manual override.",
                 Callback = function(v) Lib.PtrShift = Vector2.new(0, v) end })
-        local chatUi = ui:AddRightGroupbox("Chat", { Icon = "message-square", Collapsible = true })
-        chatUi:AddToggle("LinkPreviews", { Text = "Link previews", Default = true, Callback = function(v) Lib.LinkPreviews = v end })
-        chatUi:AddToggle("AutoImages", { Text = "Load images automatically", Default = true, Callback = function(v) Lib.ShowImages = v end })
-        chatUi:AddInput("__ChatBio", { Text = "Chat bio", Placeholder = "Shown on your profile card", Default = Lib:LoadBio(), MaxLength = 120, IgnoreConfig = true, Callback = function(v) Lib:SetBio(v) end })
-        chatUi:AddDropdown("__BlockedList", { Text = "Blocked users", Values = {}, AllowNull = true, Placeholder = "Nobody blocked", IgnoreConfig = true })
-        chatUi:AddButton({ Text = "Unblock selected", Func = function()
-                local v = Lib.Options.__BlockedList.Value
-                local uid = v and Lib._blockLabels and Lib._blockLabels[v]
-                if uid then Lib:Unblock(uid) Lib.Options.__BlockedList:SetValue(nil, true)
-                else Lib:Notify({ Text = "Pick someone from the list first.", Type = "warn" }) end
-        end })
-        chatUi:AddButton({ Text = "Unblock everyone", DoubleClick = true, Func = function()
-                Lib.BlockList = {}
-                Lib:SaveBlocks()
-                Lib:_AfterBlockChange()
-                Lib.Options.__BlockedList:SetValue(nil, true)
-        end })
-        Lib:LoadBlocks()
-        Lib:_AfterBlockChange()
+	-- The "Chat" settings groupbox (link previews, auto images, bio input, blocked
+	-- users) was hidden by 6.4 and its options live in the chat user settings now.
+	-- The block list itself still loads from disk.
+	Lib:LoadBlocks()
+	Lib:_AfterBlockChange()
 
         -- ESP / visuals live here now. Flags keep the same names (ESPBox, ESPName, ...) for your own scripts to read.
         local esp = tab:AddSubTab("ESP")
@@ -7356,6 +7199,7 @@ function Lib:BuildSettingsTab(window)
         end)
         return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_1
 
 local function ExecutorName()
         local ok, n, v = pcall(function() if identifyexecutor then return identifyexecutor() end end)
@@ -7476,7 +7320,7 @@ function Lib:_BuildProfile(window)
         return tab
 end
 
-function Lib:Unload()
+STAGE.Lib_Unload_1 = function(self)
         if self.Unloaded then return end
         self.Unloaded = true
         self:ClosePopup()
@@ -7491,31 +7335,16 @@ function Lib:Unload()
         pcall(function() if self.ProbeGui then self.ProbeGui:Destroy() end end)
         if getgenv and getgenv().__AetherUI == self then getgenv().__AetherUI = nil end
 end
+Lib.Unload = STAGE.Lib_Unload_1
 
+
+-- ---------------------------------------------------------------------
+-- SECTION 9 - CONSOLIDATED PATCH LAYERS 4.0pre-9.1 (original order kept: chat core/features, settings, panels, media)
+-- ---------------------------------------------------------------------
 -- Aether patch: no duplicate chats, channels API, bio
-function Chat:AddChannel(name, id)
-        id = tonumber(id) or id
-        if id == nil then return end
-        local room = "game-" .. tostring(id)
-        if self:_RoomIndex(room) then return end
-        local ch = { name = tostring(name or id), room = room, id = id, unread = 0 }
-        local pos = #self.Channels + 1
-        for i, c in ipairs(self.Channels) do
-                if c.kind then pos = i break end
-        end
-        table.insert(self.Channels, pos, ch)
-        if self.ChIndex >= pos then self.ChIndex = self.ChIndex + 1 end
-        if type(id) == "number" and tostring(ch.name) == tostring(id) then
-                task.spawn(function()
-                        local ok, r = pcall(function() return Market:GetProductInfo(id).Name end)
-                        if ok and r then ch.name = r self:_RefreshChannel() end
-                end)
-        end
-        self:_RefreshChannel()
-end
 
 Lib._OrigCreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
+STAGE.Lib_CreateChat_2 = function(self, cfg)
         cfg = cfg or {}
         local chat = self.ChatObj
         if chat and chat.Frame and chat.Frame.Parent then
@@ -7526,8 +7355,8 @@ function Lib:CreateChat(cfg)
         end
         return Lib._OrigCreateChat(self, cfg)
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_2
 
-function Lib:Channels(cfg) return self:CreateChat(cfg) end
 
 function Lib:LoadBio()
         if self._bioLoaded then return self.Bio or "" end
@@ -7557,11 +7386,12 @@ function Lib:SetBio(t)
 end
 
 Lib._OrigDo = Chat._Do
-function Chat:_Do(path, query, method, body, room)
+STAGE.Chat__Do_2 = function(self, path, query, method, body, room)
         query = query or {}
         query.bio = Lib:LoadBio()
         return Lib._OrigDo(self, path, query, method, body, room)
 end
+Chat._Do = STAGE.Chat__Do_2
 
 -- ===================== Aether patch 4.1 =====================
 do
@@ -7586,44 +7416,9 @@ function Lib:SaveNameStyle()
         end)
 end
 
-function Lib:LoadNameStyle()
-        if self._nsLoaded then return end
-        self._nsLoaded = true
-        if not FsOk() then return end
-        pcall(function()
-                local p = self.ConfigFolder .. "/namestyle.json"
-                if not isfile(p) then return end
-                local d = HttpService:JSONDecode(readfile(p))
-                if type(d) ~= "table" then return end
-                local s = self.NameStyle
-                s.On = d.on == true
-                s.C1 = FromHex(d.c1 or "") or s.C1
-                s.C2 = FromHex(d.c2 or "") or s.C2
-                s.Grad = d.grad == true
-                if d.font == "Default" or P.FontSet[d.font] then s.Font = d.font end
-        end)
-end
 
-function Lib:EncodeStyle(force)
-        local s = self.NameStyle
-        if not (s.On or force) then return nil end
-        local out = "c=" .. ToHex(s.C1)
-        if s.Grad then out = out .. ";g=" .. ToHex(s.C2) end
-        if s.Font ~= "Default" and P.FontSet[s.Font] then out = out .. ";f=" .. s.Font end
-        return out
-end
 
 -- never trust a style string from the server: only hex colors and whitelisted fonts get through
-function Lib:ParseStyle(s)
-        if type(s) ~= "string" or #s > 60 then return nil end
-        local st = {}
-        local c, g, f = s:match("c=(%x%x%x%x%x%x)"), s:match("g=(%x%x%x%x%x%x)"), s:match("f=(%a+)")
-        if c then st.c1 = FromHex(c) end
-        if g then st.c2 = FromHex(g) end
-        if f and P.FontSet[f] then st.font = f end
-        if not (st.c1 or st.font) then return nil end
-        return st
-end
 
 function Lib:RenderName(name, st)
         local s = RichEsc(name)
@@ -7646,14 +7441,14 @@ function Lib:RenderName(name, st)
 end
 
 -- ---------- sends your style with every request (the worker stores it on /send) ----------
-P.Do = Chat._Do
-function Chat:_Do(path, query, method, body, room)
+STAGE.Chat__Do_3 = function(self, path, query, method, body, room)
         query = query or {}
         Lib:LoadNameStyle()
         local s = Lib:EncodeStyle()
         if s then query.style = s end
-        return P.Do(self, path, query, method, body, room)
+        return STAGE.Chat__Do_2(self, path, query, method, body, room)
 end
+Chat._Do = STAGE.Chat__Do_3
 
 -- ---------- bubble refit (fixes "(edited)" splitting into edi / ted) ----------
 function Chat:_RefitBubble(item, meta)
@@ -7684,7 +7479,7 @@ function Chat:_RefitBubble(item, meta)
         bubble.Size = UDim2.new(0, math.min(needW + 16, colW), 0, 0)
 end
 
-function Chat:_ApplyEdit(ev)
+STAGE.Chat__ApplyEdit_2 = function(self, ev)
         local item = self.ByLid[ev.target]
         local meta = item and self.Meta[item]
         if not meta then return end
@@ -7697,6 +7492,7 @@ function Chat:_ApplyEdit(ev)
         self:_RefitBubble(item, meta)
         if self.SearchOpen and self.SearchText ~= "" then self:ApplySearch(true) end
 end
+Chat._ApplyEdit = STAGE.Chat__ApplyEdit_2
 
 -- ---------- styled names in chat ----------
 function Chat:_StyleHead(item, msg, st)
@@ -7714,10 +7510,9 @@ function Chat:_StyleHead(item, msg, st)
         if w > col.Size.X.Offset then col.Size = UDim2.new(0, math.min(maxCol, w), 0, 0) end
 end
 
-P.AddMessage = Chat.AddMessage
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_2 = function(self, msg)
         local last = self.Items[#self.Items]
-        local res = P.AddMessage(self, msg)
+        local res = STAGE.Chat_AddMessage_1(self, msg)
         local item = self.Items[#self.Items]
         local meta = item and item ~= last and self.Meta[item]
         if meta and meta.msg == msg then
@@ -7733,9 +7528,10 @@ function Chat:AddMessage(msg)
         end
         return res
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_2
 
 -- ---------- typing indicator ----------
-function Chat:_Relayout()
+STAGE.Chat__Relayout_2 = function(self)
         local sOff = self.SearchOpen and 28 or 0
         local pinOn = self.Pinned[self.PinIdx] ~= nil
         self.Top = self.BaseTop + sOff + (pinOn and 32 or 0)
@@ -7748,6 +7544,7 @@ function Chat:_Relayout()
         self.Jump.Position = UDim2.new(0.5, 0, 1, -(self.ListBottom + reply + typ + 6))
         if self.TypeBar then self.TypeBar.Position = UDim2.new(0, 8, 1, -(self.ListBottom - 2 + reply)) end
 end
+Chat._Relayout = STAGE.Chat__Relayout_2
 
 function Chat:_SetTypers(list)
         if not self.TypeBar then return end
@@ -7805,35 +7602,20 @@ function Chat:_InitExtras()
         end)
 end
 
-P.SetChannel = Chat.SetChannel
-function Chat:SetChannel(i)
+STAGE.Chat_SetChannel_3 = function(self, i)
         self:_SetTypers(nil)
-        return P.SetChannel(self, i)
+        return STAGE.Chat_SetChannel_2(self, i)
 end
+Chat.SetChannel = STAGE.Chat_SetChannel_3
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-        local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_3 = function(self, cfg)
+        local chat = STAGE.Lib_CreateChat_2(self, cfg)
         if chat and not chat._extras then pcall(function() chat:_InitExtras() end) end
         return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_3
 
 -- ---------- join game fix: two teleport methods + the real error ----------
-function Lib:JoinServer(place, job, label)
-        place, label = tonumber(place), label or "that server"
-        if not place or not job or job == "" then
-                Lib:Notify({ Title = "Join", Text = "There's no server to join.", Type = "warn" })
-                return
-        end
-        if Lib._join2 and os.clock() - Lib._join2.t0 < 20 then
-                Lib:Notify({ Title = "Join", Text = "Already joining, give it a moment.", Type = "info", Duration = 2 })
-                return
-        end
-        local j = { place = place, job = tostring(job), label = label, step = 1, errs = {}, t0 = os.clock(), tok = 0 }
-        Lib._join2 = j
-        Lib:Notify({ Title = "Join", Text = "Teleporting to " .. label .. "...", Type = "info", Duration = 3 })
-        Lib:_JoinStep(j)
-end
 
 function Lib:_JoinStep(j)
         if Lib._join2 ~= j then return end
@@ -7880,38 +7662,18 @@ pcall(function()
 end)
 
 -- ---------- Settings > Interface > "Chat name style" ----------
+-- Chat name style UI lived here up to 6.4, which hid it. Only the saved
+-- namestyle.json still matters: load it once so rendering picks it up.
 function Lib:_BuildNameStyleUI(tab)
-        local sub = tab and tab.Subs and tab.Subs[1]
-        if not sub then return end
-        self:LoadNameStyle()
-        local s = self.NameStyle
-        local gb = sub:AddRightGroupbox("Chat name style", { Icon = "type", Collapsible = true })
-        local preview
-        local function Refresh()
-                Lib:SaveNameStyle()
-                if preview then
-                        local st = Lib:ParseStyle(Lib:EncodeStyle(true))
-                        preview.TextLabel.Text = (st and Lib:RenderName(LocalPlayer.DisplayName, st) or RichEsc(LocalPlayer.DisplayName))
-                                .. " <font color='#" .. ToHex(Lib.Theme.Dim) .. "'>12:34</font>"
-                end
-        end
-        gb:AddToggle("__NameOn", { Text = "Use custom name style", Default = s.On, IgnoreConfig = true, Callback = function(v) s.On = v Refresh() end })
-        gb:AddLabel("Name color"):AddColorPicker("__NameC1", { Default = s.C1, Rainbow = false, IgnoreConfig = true, Callback = function(c) s.C1 = c Refresh() end })
-        gb:AddToggle("__NameGrad", { Text = "Gradient (second color)", Default = s.Grad, IgnoreConfig = true, Callback = function(v) s.Grad = v Refresh() end })
-                :AddColorPicker("__NameC2", { Default = s.C2, Rainbow = false, IgnoreConfig = true, Callback = function(c) s.C2 = c Refresh() end })
-        gb:AddDropdown("__NameFont", { Text = "Font", Values = P.FontValues, Default = s.Font, IgnoreConfig = true, Callback = function(v) s.Font = v or "Default" Refresh() end })
-        preview = gb:AddLabel("")
-        preview.TextLabel.RichText = true
-        preview.TextLabel.TextSize = 15
-        Refresh()
+	self:LoadNameStyle()
 end
 
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-        local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_2 = function(self, window)
+        local tab = STAGE.Lib_BuildSettingsTab_1(self, window)
         pcall(function() Lib:_BuildNameStyleUI(tab) end)
         return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_2
 
 end
 -- ===================== end patch =====================
@@ -7921,45 +7683,45 @@ do
 local P = {}
 
 -- ESPPreview = false must win even if something calls CreateESPPreview early
-P.CreateESPPreview = Lib.CreateESPPreview
-function Lib:CreateESPPreview(cfg)
+STAGE.Lib_CreateESPPreview_2 = function(self, cfg)
         if self._noPreview then return nil end
-        return P.CreateESPPreview(self, cfg)
+        return STAGE.Lib_CreateESPPreview_1(self, cfg)
 end
+Lib.CreateESPPreview = STAGE.Lib_CreateESPPreview_2
 
 -- make the manual calls safe to repeat, so old scripts don't build things twice
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
+STAGE.Lib_BuildSettingsTab_3 = function(self, window)
         window = window or self.MainWindow
         if window._settingsTab then return window._settingsTab end
-        local tab = P.BuildSettingsTab(self, window)
+        local tab = STAGE.Lib_BuildSettingsTab_2(self, window)
         window._settingsTab = tab
         return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_3
 
-P.CreateWatermark = Lib.CreateWatermark
-function Lib:CreateWatermark(cfg)
+STAGE.Lib_CreateWatermark_2 = function(self, cfg)
         local w = self.Watermark
         if w and w.Frame and w.Frame.Parent then return w end
-        return P.CreateWatermark(self, cfg)
+        return STAGE.Lib_CreateWatermark_1(self, cfg)
 end
+Lib.CreateWatermark = STAGE.Lib_CreateWatermark_2
 
-P.CreateKeybindList = Lib.CreateKeybindList
-function Lib:CreateKeybindList(cfg)
+STAGE.Lib_CreateKeybindList_2 = function(self, cfg)
         local k = self.KeybindList
         if k and k.Frame and k.Frame.Parent then return k end
-        return P.CreateKeybindList(self, cfg)
+        return STAGE.Lib_CreateKeybindList_1(self, cfg)
 end
+Lib.CreateKeybindList = STAGE.Lib_CreateKeybindList_2
 
 -- an early LoadAutoload (before Settings exists) would do nothing useful, so it waits for the built-ins
-P.LoadAutoload = Lib.LoadAutoload
-function Lib:LoadAutoload()
+STAGE.Lib_LoadAutoload_2 = function(self)
         local w = self.MainWindow
         if w and w._pendingBuiltins then return false end
-        return P.LoadAutoload(self)
+        return STAGE.Lib_LoadAutoload_1(self)
 end
+Lib.LoadAutoload = STAGE.Lib_LoadAutoload_2
 
-function Window:BuildBuiltins()
+STAGE.Window_BuildBuiltins_1 = function(self)
         if not self._pendingBuiltins then return end
         self._pendingBuiltins = false
         local c = self.Cfg or {}
@@ -7979,12 +7741,12 @@ function Window:BuildBuiltins()
         if c.KeybindList ~= false then Try("Keybind list", function() Lib:CreateKeybindList() end) end
         if c.Autoload ~= false then Try("Autoload", function() Lib:LoadAutoload() end) end
 end
+Window.BuildBuiltins = STAGE.Window_BuildBuiltins_1
 
-P.CreateWindow = Lib.CreateWindow
-function Lib:CreateWindow(cfg)
+STAGE.Lib_CreateWindow_2 = function(self, cfg)
         cfg = cfg or {}
         if cfg.ESPPreview == false then self._noPreview = true end
-        local win = P.CreateWindow(self, cfg)
+        local win = STAGE.Lib_CreateWindow_1(self, cfg)
         win._pendingBuiltins = true
         -- run after the rest of the script has added its own tabs and options
         task.defer(function()
@@ -7993,6 +7755,7 @@ function Lib:CreateWindow(cfg)
         end)
         return win
 end
+Lib.CreateWindow = STAGE.Lib_CreateWindow_2
 
 end
 -- ===================== end patch =====================
@@ -8017,27 +7780,9 @@ end
 
 -- ==================== shared fullscreen scale ====================
 -- Fullscreen raises the UI scale so a big screen doesn't just stretch everything; it is put back on exit.
-function Lib:_SetFsScale(key, on)
-        self._fsUsers = self._fsUsers or {}
-        local had = next(self._fsUsers) ~= nil
-        if on then
-                if not had then self._fsBase = self.Scale end
-                self._fsUsers[key] = true
-                local vp = GetViewport()
-                local want = Clamp(math.min(vp.X / 1000, vp.Y / 560), self._fsBase or self.Scale, 1.5)
-                if math.abs(want - self.Scale) > 0.001 then self:_ApplyScale(want) end
-        else
-                self._fsUsers[key] = nil
-                if next(self._fsUsers) == nil and self._fsBase then
-                        local b = self._fsBase
-                        self._fsBase = nil
-                        if math.abs(b - self.Scale) > 0.001 then self:_ApplyScale(b) end
-                end
-        end
-end
 
 -- ==================== WINDOW FULLSCREEN ====================
-function Window:_Corners(r)
+STAGE.Window__Corners_1 = function(self, r)
         for _, f in ipairs({ self.Main, self.Side }) do
                 local c = f and f:FindFirstChildOfClass("UICorner")
                 if c then c.CornerRadius = UDim.new(0, r) end
@@ -8045,6 +7790,7 @@ function Window:_Corners(r)
         local st = self.Main:FindFirstChildOfClass("UIStroke")
         if st then st.Enabled = r > 0 end
 end
+Window._Corners = STAGE.Window__Corners_1
 
 function Window:_FitFull()
         if self._fitting then return end
@@ -8057,7 +7803,7 @@ function Window:_FitFull()
         self._fitting = false
 end
 
-function Window:SetFullscreen(state)
+STAGE.Window_SetFullscreen_1 = function(self, state)
         state = state and true or false
         if (self.Fullscreen or false) == state then return end
         Lib:ClosePopup()
@@ -8088,32 +7834,33 @@ function Window:SetFullscreen(state)
                 Tint(self.FsBtn.Icon, Lib.Theme[self.FsBtn.Rest], 0.1)
         end
 end
+Window.SetFullscreen = STAGE.Window_SetFullscreen_1
 
 function Window:ToggleFullscreen() self:SetFullscreen(not self.Fullscreen) end
 
-P.Fit = Window._Fit
-function Window:_Fit()
+STAGE.Window__Fit_2 = function(self)
         if self.Fullscreen then self:_FitFull() return end
-        return P.Fit(self)
+        return STAGE.Window__Fit_1(self)
 end
+Window._Fit = STAGE.Window__Fit_2
 
-P.AutoFit = Window.AutoFit
-function Window:AutoFit(resetPosition)
+STAGE.Window_AutoFit_2 = function(self, resetPosition)
         if self.Fullscreen then self:_FitFull() return end
-        return P.AutoFit(self, resetPosition)
+        return STAGE.Window_AutoFit_1(self, resetPosition)
 end
+Window.AutoFit = STAGE.Window_AutoFit_2
 
-P.Clamp = Window.Clamp
-function Window:Clamp(strict)
+STAGE.Window_Clamp_2 = function(self, strict)
         if self.Fullscreen then self.Main.Position = UDim2.fromOffset(0, 0) return end
-        return P.Clamp(self, strict)
+        return STAGE.Window_Clamp_1(self, strict)
 end
+Window.Clamp = STAGE.Window_Clamp_2
 
-P.SetMinimized = Window.SetMinimized
-function Window:SetMinimized(state, instant)
+STAGE.Window_SetMinimized_2 = function(self, state, instant)
         if state and self.Fullscreen then self:SetFullscreen(false) end
-        return P.SetMinimized(self, state, instant)
+        return STAGE.Window_SetMinimized_1(self, state, instant)
 end
+Window.SetMinimized = STAGE.Window_SetMinimized_2
 
 function Window:_AddFullscreenButton()
         if self.FsBtn then return end
@@ -8128,12 +7875,12 @@ function Window:_AddFullscreenButton()
         if sf then sf.Position = UDim2.new(1, -(12 + (sz + 6) * 3), 0, 23) end
 end
 
-P.ApplyScale = Lib._ApplyScale
-function Lib:_ApplyScale(s)
-        P.ApplyScale(self, s)
+STAGE.Lib__ApplyScale_2 = function(self, s)
+        STAGE.Lib__ApplyScale_1(self, s)
         local c = self.ChatObj
         if c and c.Full then c:_FitFull() end
 end
+Lib._ApplyScale = STAGE.Lib__ApplyScale_2
 
 -- ==================== CHAT FULLSCREEN ====================
 function Chat:_FitFull()
@@ -8155,7 +7902,7 @@ function Chat:_ReloadMessages()
         task.spawn(function() self:_PollOnce() end)
 end
 
-function Chat:SetFullscreen(state)
+STAGE.Chat_SetFullscreen_1 = function(self, state)
         state = state and true or false
         if (self.Full or false) == state then return end
         local panel, frame = self.PanelObj, self.Frame
@@ -8188,6 +7935,7 @@ function Chat:SetFullscreen(state)
         end
         task.defer(function() self:_ReloadMessages() end)
 end
+Chat.SetFullscreen = STAGE.Chat_SetFullscreen_1
 
 function Chat:_AddFullscreen()
         if self._fsBtn then return end
@@ -8218,13 +7966,13 @@ function Chat:_AddFullscreen()
         end)
 end
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
+STAGE.Lib_CreateChat_4 = function(self, cfg)
         if getgenv then pcall(function() getgenv().AetherStaffKey = nil end) end
-        local chat = P.CreateChat(self, cfg)
+        local chat = STAGE.Lib_CreateChat_3(self, cfg)
         if chat and not chat._fsBtn then pcall(function() chat:_AddFullscreen() end) end
         return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_4
 
 -- ==================== TOUCH CALIBRATION (color picker / finger offset) ====================
 -- Invisible thin bands cover the screen. The band a finger lands on tells us its real Y,
@@ -8259,11 +8007,11 @@ if UIS.TouchEnabled then
         Lib:Connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function() task.defer(Build) end)
 end
 
-P.Unload = Lib.Unload
-function Lib:Unload()
+STAGE.Lib_Unload_2 = function(self)
         pcall(function() if self.TouchProbeGui then self.TouchProbeGui:Destroy() end end)
-        return P.Unload(self)
+        return STAGE.Lib_Unload_1(self)
 end
+Lib.Unload = STAGE.Lib_Unload_2
 
 -- ==================== IMAGES ONLY (no GIFs) ====================
 local function StripGif(s)
@@ -8276,14 +8024,15 @@ local function IsGif(r)
         return tostring(r.url or ""):lower():find("%.gif%f[%W]") ~= nil
 end
 
-function Chat:PickSearch()
+STAGE.Chat_PickSearch_2 = function(self)
         Lib:Prompt({ Title = "Search images", Text = "Search the internet for pictures. Tap a result to send it.", Placeholder = "cats, sword, blox fruits...", Confirm = "Search" }, function(q)
                 q = StripGif(q)
                 if q ~= "" then self:ShowResults(q) end
         end)
 end
+Chat.PickSearch = STAGE.Chat_PickSearch_2
 
-function Chat:ShowResults(q)
+STAGE.Chat_ShowResults_3 = function(self, q)
         local canThumb = FsOk() and (getcustomasset or getsynasset) ~= nil
         local dim = New("TextButton", { Text = "", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.5, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 100, Parent = Lib.Overlay })
         local card = Sink(New("Frame", { Size = UDim2.fromOffset(360, 440), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), ZIndex = 101,
@@ -8379,6 +8128,7 @@ function Chat:ShowResults(q)
         box.FocusLost:Connect(function(enter) if enter then Go() end end)
         if st.q ~= "" then Run(1) end
 end
+Chat.ShowResults = STAGE.Chat_ShowResults_3
 
 -- ==================== DISABLED ELEMENTS CAN NOTIFY ====================
 -- { Disabled = true, DisabledNotify = true, DisabledText = "Paid feature" }
@@ -8413,9 +8163,8 @@ for _, name in ipairs({ "AddToggle", "AddCheckbox", "AddButton" }) do
 end
 
 -- ==================== ANIMATED GROUPBOX COLLAPSE ====================
-P.AddGroupbox = SubTab.AddGroupbox
-function SubTab:AddGroupbox(name, side, opts)
-        local box = P.AddGroupbox(self, name, side, opts)
+STAGE.SubTab_AddGroupbox_2 = function(self, name, side, opts)
+        local box = STAGE.SubTab_AddGroupbox_1(self, name, side, opts)
         if not (type(opts) == "table" and opts.Collapsible) then return box end
         local container, head, arrow = box.Container, box.Frame:FindFirstChild("Head"), nil
         if head then
@@ -8451,6 +8200,7 @@ function SubTab:AddGroupbox(name, side, opts)
         end
         return box
 end
+SubTab.AddGroupbox = STAGE.SubTab_AddGroupbox_2
 
 -- ==================== SCROLLING TAB SIDEBAR ====================
 function Window:_BuildTabScroll()
@@ -8506,20 +8256,20 @@ function Window:_BuildTabScroll()
         end
 end
 
-P.SelectTab = Window.SelectTab
-function Window:SelectTab(tab)
-        P.SelectTab(self, tab)
+STAGE.Window_SelectTab_2 = function(self, tab)
+        STAGE.Window_SelectTab_1(self, tab)
         if self._TabScrollTo and tab and tab.Rail then self:_TabScrollTo(tab.Rail.Button) end
 end
+Window.SelectTab = STAGE.Window_SelectTab_2
 
 -- ==================== CreateWindow hook (fullscreen button + tab scroll) ====================
-P.CreateWindow = Lib.CreateWindow
-function Lib:CreateWindow(cfg)
-        local win = P.CreateWindow(self, cfg)
+STAGE.Lib_CreateWindow_3 = function(self, cfg)
+        local win = STAGE.Lib_CreateWindow_2(self, cfg)
         pcall(function() win:_AddFullscreenButton() end)
         pcall(function() win:_BuildTabScroll() end)
         return win
 end
+Lib.CreateWindow = STAGE.Lib_CreateWindow_3
 
 end
 -- ===================== end patch =====================
@@ -8528,271 +8278,13 @@ end
 -- Paste this block right above the final `return Lib` (after the "fullscreen v2" patch).
 -- It must live in the same file: it hooks file-local helpers (Tween, New, Corner, ...).
 do
-Lib.Fx = Lib.Fx or { Springs = true, Ripple = true, TabAnim = true }
-Lib.SpringPop = Lib.SpringPop or 0.94 -- panels / window pop in from this fraction of their size
-
--- ==================== A) SPRING PHYSICS ====================
-do
-local Springs = {}
-local Owned = setmetatable({}, { __mode = "k" }) -- instances whose Position/Size ALWAYS spring (slider parts)
-Lib._SpringOwned = Owned
-local Preset = { Position = { 16, 0.55 }, Size = { 13, 0.72 }, Scale = { 15, 0.5 } } -- { frequency, damping ratio }
-local Tol = { n = { 0.002 }, u = { 0.002, 1.2, 0.002, 1.2 }, v = { 1.2, 1.2 } }
-local Eps = { n = { 0.0005 }, u = { 0.0008, 0.04, 0.0008, 0.04 }, v = { 0.04, 0.04 } }
-local ScaleIdx = { n = { 1 }, u = { 1, 3 }, v = {} }
-
-local function Pack(v)
-        local t = typeof(v)
-        if t == "number" then return { v }, "n"
-        elseif t == "UDim2" then return { v.X.Scale, v.X.Offset, v.Y.Scale, v.Y.Offset }, "u"
-        elseif t == "Vector2" then return { v.X, v.Y }, "v" end
-end
-
-local function Unpack(a, kind)
-        if kind == "n" then return a[1]
-        elseif kind == "u" then return UDim2.new(a[1], math.floor(a[2] + 0.5), a[3], math.floor(a[4] + 0.5)) end
-        return Vector2.new(a[1], a[2])
-end
-
--- Lib.Spring(inst, prop, target, { Freq, Damping, Clamp01, From, OnDone })
-function Lib.Spring(inst, prop, target, o)
-        o = o or {}
-        local tgt, kind = Pack(target)
-        local okc, cur = pcall(function() return inst[prop] end)
-        local now = okc and Pack(cur)
-        if not (tgt and now) then
-                pcall(function() inst[prop] = target end)
-                if o.OnDone then Safe(o.OnDone) end
-                return { Cancel = function() end }
-        end
-        if o.From ~= nil then
-                local f = Pack(o.From)
-                if f then now = f pcall(function() inst[prop] = o.From end) end
-        end
-        local per = Springs[inst]
-        if not per then per = {} Springs[inst] = per end
-        local s = per[prop]
-        if s then
-                -- somebody wrote the property directly since the last frame: start from there, keep listeners
-                for i = 1, #now do
-                        if math.abs(now[i] - s.pos[i]) > Tol[kind][i] then
-                                s.pos, s.vel = now, {}
-                                for j = 1, #now do s.vel[j] = 0 end
-                                break
-                        end
-                end
-        else
-                s = { kind = kind, pos = now, vel = {}, done = {} }
-                for i = 1, #now do s.vel[i] = 0 end
-                per[prop] = s
-        end
-        local pr = Preset[prop] or { 14, 0.7 }
-        s.f, s.z, s.tgt, s.eps, s.lo, s.hi = o.Freq or pr[1], o.Damping or pr[2], tgt, Eps[kind], {}, {}
-        -- long slides (notifications, docking panels) settle without bounce so they never clip
-        if kind == "u" and prop == "Position" and not o.Damping
-                and math.max(math.abs(tgt[2] - s.pos[2]), math.abs(tgt[4] - s.pos[4])) > 120 then s.z = 1 end
-        -- shrinking sizes never undershoot (no negative sizes, header never dips below the minimized height)
-        if prop == "Size" then for i = 1, #tgt do if tgt[i] < s.pos[i] then s.lo[i] = tgt[i] end end end
-        if inst:IsA("UIScale") then s.lo[1] = 0 end
-        if o.Clamp01 then for _, i in ipairs(ScaleIdx[kind]) do s.lo[i], s.hi[i] = 0, 1 end end
-        if o.OnDone then table.insert(s.done, o.OnDone) end
-        return { Cancel = function() if per[prop] == s then per[prop] = nil end end }
-end
-
-function Lib.SpringCancel(inst, prop)
-        local per = Springs[inst]
-        if per then per[prop] = nil end
-end
-
-Lib:Connect(RunService.RenderStepped, function(dt)
-        if next(Springs) == nil then return end
-        dt = math.min(dt, 0.05)
-        local n = math.max(1, math.ceil(dt * 120))
-        local h = dt / n
-        local fire = {}
-        for inst, per in pairs(Springs) do
-                if inst.Parent == nil then
-                        Springs[inst] = nil
-                else
-                        for prop, s in pairs(per) do
-                                local ok, cur = pcall(function() return inst[prop] end)
-                                local now = ok and Pack(cur)
-                                local stop = not now
-                                if now then
-                                        for i = 1, #now do
-                                                -- the property was written by someone else: they win, we stop
-                                                if math.abs(now[i] - s.pos[i]) > Tol[s.kind][i] * 1.5 then stop = true break end
-                                        end
-                                end
-                                if stop then
-                                        per[prop] = nil
-                                        for _, fn in ipairs(s.done) do table.insert(fire, fn) end
-                                else
-                                        local settled = true
-                                        for i = 1, #s.pos do
-                                                local x, v, t = s.pos[i], s.vel[i], s.tgt[i]
-                                                for _ = 1, n do
-                                                        v = v + (-s.f * s.f * (x - t) - 2 * s.z * s.f * v) * h
-                                                        x = x + v * h
-                                                end
-                                                local lo, hi = s.lo[i], s.hi[i]
-                                                if lo and x < lo then x = lo if v < 0 then v = 0 end end
-                                                if hi and x > hi then x = hi if v > 0 then v = 0 end end
-                                                s.pos[i], s.vel[i] = x, v
-                                                if math.abs(x - t) > s.eps[i] or math.abs(v) > s.eps[i] * 25 then settled = false end
-                                        end
-                                        if settled then
-                                                for i = 1, #s.pos do s.pos[i], s.vel[i] = s.tgt[i], 0 end
-                                                per[prop] = nil
-                                                for _, fn in ipairs(s.done) do table.insert(fire, fn) end
-                                        end
-                                        pcall(function() inst[prop] = Unpack(s.pos, s.kind) end)
-                                end
-                        end
-                        if next(per) == nil then Springs[inst] = nil end
-                end
-        end
-        for _, fn in ipairs(fire) do Safe(fn) end
-end)
-
--- Every Quint tween of Position / Size / UIScale.Scale in the library becomes a spring.
--- Anything else (colors, transparency, CanvasPosition, Quad/Sine tweens) is untouched.
-local RawTween = Tween
-Tween = function(inst, props, d, style, dir)
-        if not (Lib.Fx.Springs and typeof(inst) == "Instance") then return RawTween(inst, props, d, style, dir) end
-        local owned = Owned[inst]
-        if not (owned or style == Enum.EasingStyle.Quint) then return RawTween(inst, props, d, style, dir) end
-        local rest, springs, count = {}, {}, 0
-        for k, v in pairs(props) do
-                if Preset[k] and (k ~= "Scale" or inst:IsA("UIScale")) then springs[k] = v count = count + 1 else rest[k] = v end
-        end
-        if count == 0 then return RawTween(inst, props, d, style, dir) end
-        local real = next(rest) ~= nil and RawTween(inst, rest, d, style, dir) or nil
-        local shim, left, handles = { Completed = Signal.new() }, count, {}
-        for k, v in pairs(springs) do
-                local o = { Clamp01 = owned and true or nil, OnDone = function()
-                        left = left - 1
-                        if left == 0 then shim.Completed:Fire() end
-                end }
-                if k == "Scale" and typeof(v) == "number" and inst.Scale < v then o.From = v * Lib.SpringPop end
-                table.insert(handles, Lib.Spring(inst, k, v, o))
-        end
-        function shim:Cancel() for _, h2 in ipairs(handles) do h2.Cancel() end end
-        function shim:Play() end
-        function shim:Pause() end
-        return real or shim
-end
-Lib.Tween = Tween
-
--- Sliders: the fill + knob chase the value with a spring, also while dragging.
-local origSlider = Elements.AddSlider
-Elements.AddSlider = function(self, idx, info)
-        local obj = origSlider(self, idx, info)
-        pcall(function()
-                local track = obj.Row:FindFirstChildWhichIsA("Frame")
-                local parts = {}
-                for _, c in ipairs(track:GetChildren()) do if c:IsA("Frame") then table.insert(parts, c) end end
-                local fill, knob = parts[1], parts[2]
-                if not (fill and knob) then return end
-                Owned[fill], Owned[knob] = true, true
-                local rawSet = obj.SetValue
-                local function Cur(inst, prop)
-                        local s = Springs[inst] and Springs[inst][prop]
-                        return s and Unpack(s.pos, s.kind) or inst[prop]
-                end
-                obj.SetValue = function(me, v, silent)
-                        if not Lib.Fx.Springs then return rawSet(me, v, silent) end
-                        local pk, pf = Cur(knob, "Position"), Cur(fill, "Size")
-                        rawSet(me, v, silent) -- Render() may have written the final value straight onto the frames while dragging
-                        local r = Clamp(Map(me.Value, me.Min, me.Max, 0, 1), 0, 1)
-                        knob.Position, fill.Size = pk, pf
-                        Lib.Spring(knob, "Position", UDim2.fromScale(r, 0.5), { Clamp01 = true })
-                        Lib.Spring(fill, "Size", UDim2.fromScale(r, 1), { Clamp01 = true })
-                end
-        end)
-        return obj
-end
-end
-
--- ==================== B) RIPPLE CLICK EFFECT ====================
-do
-local function Ripple(btn, input, padL, padT, radius)
-        local abs, sz = btn.AbsolutePosition, btn.AbsoluteSize
-        if sz.X < 2 or sz.Y < 2 then return end
-        local sc = math.max(Lib.Scale, 0.01)
-        local p = (Pointer(input) - abs) / sc -- exact click point, in the button's own (unscaled) pixels
-        local w, h = sz.X / sc, sz.Y / sc
-        local ok, cg = pcall(function() return Instance.new("CanvasGroup") end)
-        if not ok then return end
-        cg.Name, cg.BackgroundTransparency, cg.BorderSizePixel, cg.ZIndex = "Ripple", 1, 0, 5
-        cg.Size, cg.Position = UDim2.fromOffset(w, h), UDim2.fromOffset(-padL, -padT) -- undo the button's UIPadding
-        cg.Parent = btn
-        Corner(cg, radius) -- a CanvasGroup clips to the rounded corners
-        local far = math.max(math.sqrt(p.X ^ 2 + p.Y ^ 2), math.sqrt((w - p.X) ^ 2 + p.Y ^ 2),
-                math.sqrt(p.X ^ 2 + (h - p.Y) ^ 2), math.sqrt((w - p.X) ^ 2 + (h - p.Y) ^ 2))
-        local dot = New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(p.X, p.Y), Size = UDim2.fromOffset(0, 0),
-                BackgroundColor3 = Lib.Theme.Accent, BackgroundTransparency = 0.7, Parent = cg })
-        New("UICorner", { CornerRadius = UDim.new(0.5, 0), Parent = dot })
-        Tween(dot, { Size = UDim2.fromOffset(far * 2 + 4, far * 2 + 4) }, 0.5, Enum.EasingStyle.Quart)
-        Tween(dot, { BackgroundTransparency = 1 }, 0.6, Enum.EasingStyle.Sine)
-        task.delay(0.65, function() if cg.Parent then cg:Destroy() end end)
-end
-
--- Lib.AddRipple(button, padLeft, padTop, cornerRadius, canFire)
-function Lib.AddRipple(btn, padL, padT, radius, can)
-        btn.InputBegan:Connect(function(input)
-                if not (Lib.Fx.Ripple and IsPress(input)) then return end
-                if can and not can() then return end
-                pcall(Ripple, btn, input, padL or 0, padT or 0, radius or 5)
-        end)
-end
-
-local origButton = Elements.AddButton
-Elements.AddButton = function(self, a, b)
-        local obj = origButton(self, a, b)
-        pcall(function()
-                local btn = obj.Row:FindFirstChildWhichIsA("TextButton")
-                if not btn then return end
-                local old = btn:FindFirstChildWhichIsA("Frame") -- the old fixed-position flash, replaced by the ripple
-                if old then old.Visible = false end
-                Lib.AddRipple(btn, obj.Info.Icon and 30 or 10, 3, 5, function() return not obj.Info.Disabled end)
-        end)
-        return obj
-end
-
-local origRow = Elements.AddButtonRow
-Elements.AddButtonRow = function(self, buttons)
-        local out = origRow(self, buttons)
-        for _, b in ipairs(out or {}) do Lib.AddRipple(b, 8, 2, 5) end
-        return out
-end
-end
-
--- ==================== C) DIRECTIONAL TAB TRANSITIONS ====================
-do
-local origSelect = Window.SelectTab
-function Window:SelectTab(tab)
-        local prev = self.ActiveTab
-        origSelect(self, tab)
-        if not (Lib.Fx.TabAnim and prev and tab and prev ~= tab) or self.Minimized or Lib.Unloaded then return end
-        local a, b = IndexOf(self.Tabs, prev), IndexOf(self.Tabs, tab)
-        if not (a and b) then return end
-        -- lower in the rail -> the page rises in from below; higher -> it slides down from above
-        local dir = b > a and 1 or -1
-        local sc = tab.Scroll
-        Lib.SpringCancel(sc, "Position")
-        sc.Position = UDim2.fromOffset(0, 30 * dir)
-        Lib.Spring(sc, "Position", UDim2.new(), { Freq = 15, Damping = 0.62 })
-        local fade = self._tabFade
-        if not (fade and fade.Parent) then
-                fade = New("Frame", { Name = "TabFade", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 50,
-                        Theme = { BackgroundColor3 = "Bg" }, Parent = self.Pages })
-                self._tabFade = fade
-        end
-        fade.BackgroundTransparency = 0.45
-        Tween(fade, { BackgroundTransparency = 1 }, 0.28)
-end
-end
+-- Motion engines (springs / ripple / tab slide) shipped in 4.3 on by default and were
+-- switched off for good in 4.4/4.6. They are removed; flags + no-op stubs stay for scripts.
+Lib.Fx = { Springs = false, Ripple = false, TabAnim = false }
+Lib.SpringPop = Lib.SpringPop or 0.94
+function Lib.Spring() end
+Lib.AddRipple = function() end
+function Lib.SpringCancel() end -- engine stub (springs removed)
 
 -- ==================== D) LIVE SEARCH WITH INLINE ACTIONS ====================
 do
@@ -8809,7 +8301,7 @@ end
 
 local Reserve = { Toggle = 52, Button = 64, Segmented = 128, Dropdown = 128, Slider = 90 }
 
-function Window:_BuildSearch(field, clear)
+STAGE.Window__BuildSearch_2 = function(self, field, clear)
         local win, box = self, self.SearchBox
         local results = Sink(New("Frame", { Visible = false, BackgroundTransparency = 0, ZIndex = 90, Theme = { BackgroundColor3 = "Surface" }, Parent = Lib.Overlay }))
         Corner(results, 6) Stroke(results)
@@ -8883,7 +8375,6 @@ function Window:_BuildSearch(field, clear)
                         Corner(fl, 2)
                         local kn = New("Frame", { Size = UDim2.fromOffset(6, 14), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), ZIndex = 95, BackgroundColor3 = WHITE, Parent = tr })
                         Corner(kn, 2)
-                        if Lib._SpringOwned then Lib._SpringOwned[fl], Lib._SpringOwned[kn] = true, true end
                         local function Paint(anim)
                                 local r = Clamp(Map(o.Value, o.Min, o.Max, 0, 1), 0, 1)
                                 vl.Text = SFmt(o, o.Value)
@@ -8921,7 +8412,6 @@ function Window:_BuildSearch(field, clear)
                         local rb = New("TextButton", { Text = "Run", TextSize = 12, Size = UDim2.fromOffset(52, 22), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0),
                                 BackgroundTransparency = 0, ZIndex = 93, Theme = { BackgroundColor3 = "Accent", TextColor3 = "OnAccent" }, Parent = b })
                         Corner(rb, 4)
-                        Lib.AddRipple(rb, 0, 0, 4)
                         rb.Activated:Connect(function()
                                 if info.DoubleClick and not armed then
                                         armed = true
@@ -8952,7 +8442,6 @@ function Window:_BuildSearch(field, clear)
                                 local sb = New("TextButton", { Text = def[1], TextSize = 13, Size = UDim2.fromOffset(20, 22), AnchorPoint = Vector2.new(def[2], 0.5), Position = UDim2.new(def[2], 0, 0.5, 0),
                                         BackgroundTransparency = 0, ZIndex = 94, Theme = { BackgroundColor3 = "FieldHover", TextColor3 = "SubText" }, Parent = holder })
                                 Corner(sb, 4)
-                                Lib.AddRipple(sb, 0, 0, 4)
                                 sb.Activated:Connect(function() Step(def[3]) end)
                         end
                 end
@@ -8993,24 +8482,7 @@ function Window:_BuildSearch(field, clear)
         box:GetPropertyChangedSignal("Text"):Connect(Rebuild)
         box.FocusLost:Connect(function(enter) if enter and first then Pick(first[1], first[2]) end end)
 end
-end
-
--- ==================== E) "Motion" switches in Settings > Interface ====================
-do
-local origSettings = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-        local tab = origSettings(self, window)
-        if tab and not tab._motionUI then
-                tab._motionUI = true
-                pcall(function()
-                        local gb = tab.Subs[1]:AddLeftGroupbox("Motion", { Icon = "wind" })
-                        gb:AddToggle("FxSprings", { Text = "Spring animations", Default = Lib.Fx.Springs, Callback = function(v) Lib.Fx.Springs = v end })
-                        gb:AddToggle("FxRipple", { Text = "Click ripple", Default = Lib.Fx.Ripple, Callback = function(v) Lib.Fx.Ripple = v end })
-                        gb:AddToggle("FxTabAnim", { Text = "Tab transitions", Default = Lib.Fx.TabAnim, Callback = function(v) Lib.Fx.TabAnim = v end })
-                end)
-        end
-        return tab
-end
+Window._BuildSearch = STAGE.Window__BuildSearch_2
 end
 
 end
@@ -9020,9 +8492,6 @@ end
 do
 local PrevClamp = Window.Clamp
 
--- ---------- 1) ripples off, quick flash back on buttons ----------
-Lib.Fx.Ripple = false
-Lib.AddRipple = function() end
 
 local prevButton = Elements.AddButton
 Elements.AddButton = function(self, a, b)
@@ -9036,7 +8505,7 @@ Elements.AddButton = function(self, a, b)
 end
 
 -- ---------- 2) free dragging ----------
-function Lib:MakeDraggable(handle, target, opts)
+STAGE.Lib_MakeDraggable_2 = function(self, handle, target, opts)
         opts = opts or {}
         handle.InputBegan:Connect(function(input)
                 if not IsPress(input) then return end
@@ -9077,8 +8546,9 @@ function Lib:MakeDraggable(handle, target, opts)
                 end)
         end)
 end
+Lib.MakeDraggable = STAGE.Lib_MakeDraggable_2
 
-function Window:Clamp(strict)
+STAGE.Window_Clamp_3 = function(self, strict)
         if self.Fullscreen then return PrevClamp(self, strict) end
         if strict and self.Dragged then strict = false end -- once you placed it, stop pulling it back
         if strict then return PrevClamp(self, true) end
@@ -9091,6 +8561,7 @@ function Window:Clamp(strict)
                 self.Main.Position = UDim2.new(pos.X.Scale, x, pos.Y.Scale, y)
         end
 end
+Window.Clamp = STAGE.Window_Clamp_3
 
 -- ---------- 3) touch calibration ----------
 local calLoaded = false
@@ -9119,51 +8590,7 @@ Pointer = function(input)
 end
 Lib.Pointer = Pointer
 
-function Lib:CalibrateTouch()
-        local ov = New("TextButton", { Text = "", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.35, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 200, Parent = self.Overlay })
-        local label = New("TextLabel", { Text = "Tap the center of the circle (1/3)", TextSize = 15, Font = Lib.FontBold, Size = UDim2.new(1, 0, 0, 24),
-                AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.fromScale(0.5, 0.3), ZIndex = 201, Parent = ov })
-        local target = New("Frame", { Size = UDim2.fromOffset(40, 40), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), ZIndex = 201,
-                Theme = { BackgroundColor3 = "Accent" }, Parent = ov })
-        Corner(target, 20)
-        local dot = New("Frame", { Size = UDim2.fromOffset(6, 6), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), ZIndex = 202, BackgroundColor3 = WHITE, Parent = target })
-        Corner(dot, 3)
-        local cancel = New("TextButton", { Text = "Cancel", TextSize = 13, Size = UDim2.fromOffset(70, 28), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0.75),
-                BackgroundTransparency = 0, ZIndex = 203, Theme = { BackgroundColor3 = "Field", TextColor3 = "Text" }, Parent = ov })
-        Corner(cancel, 5)
-        cancel.Activated:Connect(function() ov:Destroy() end)
-        local spots, taps = { Vector2.new(0.5, 0.5), Vector2.new(0.3, 0.42), Vector2.new(0.7, 0.58) }, {}
-        ov.InputBegan:Connect(function(input)
-                if input.UserInputType ~= Enum.UserInputType.Touch then return end
-                local c = target.AbsolutePosition + target.AbsoluteSize / 2
-                local off = Vector2.new(c.X - input.Position.X, c.Y - input.Position.Y)
-                if math.abs(off.X) > 160 or math.abs(off.Y) > 160 then label.Text = "Tap the circle itself" return end
-                table.insert(taps, off)
-                if #taps < 3 then
-                        local s = spots[#taps + 1]
-                        target.Position = UDim2.fromScale(s.X, s.Y)
-                        label.Position = UDim2.fromScale(0.5, s.Y - 0.12)
-                        label.Text = "Again (" .. (#taps + 1) .. "/3)"
-                        return
-                end
-                local sx, sy = 0, 0
-                for _, t in ipairs(taps) do sx, sy = sx + t.X, sy + t.Y end
-                Lib.TouchCal = Vector2.new(sx / #taps, sy / #taps)
-                pcall(function()
-                        Ensure()
-                        writefile(CalPath(), HttpService:JSONEncode({ x = Lib.TouchCal.X, y = Lib.TouchCal.Y }))
-                end)
-                ov:Destroy()
-                Lib:Notify({ Title = "Touch", Text = "Calibrated (" .. math.floor(Lib.TouchCal.Y + 0.5) .. "px offset). Saved.", Type = "success" })
-        end)
-end
 
-function Lib:ResetTouchCal()
-        Lib.TouchCal = nil
-        calLoaded = true
-        pcall(function() if isfile(CalPath()) and type(delfile) == "function" then delfile(CalPath()) end end)
-        Lib:Notify({ Title = "Touch", Text = "Calibration reset to automatic.", Type = "info" })
-end
 
 -- outside-tap detection for the search popup: slack around it, and the on-screen keyboard never counts as "outside"
 IsOver = function(frame, pos)
@@ -9197,7 +8624,7 @@ local function SFmt(o, v)
 end
 local Reserve = { Toggle = 52, Button = 64, Segmented = 128, Dropdown = 128, Slider = 90 }
 
-function Window:_BuildSearch(field, clear)
+STAGE.Window__BuildSearch_3 = function(self, field, clear)
         local win, box = self, self.SearchBox
         local results = Sink(New("Frame", { Visible = false, BackgroundTransparency = 0, ZIndex = 90, Theme = { BackgroundColor3 = "Surface" }, Parent = Lib.Overlay }))
         Corner(results, 6) Stroke(results)
@@ -9285,7 +8712,6 @@ function Window:_BuildSearch(field, clear)
                         Corner(fl, 2)
                         local kn = New("Frame", { Size = UDim2.fromOffset(6, 14), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), ZIndex = 95, BackgroundColor3 = WHITE, Parent = tr })
                         Corner(kn, 2)
-                        if Lib._SpringOwned then Lib._SpringOwned[fl], Lib._SpringOwned[kn] = true, true end
                         local function Paint(anim)
                                 local r = Clamp(Map(o.Value, o.Min, o.Max, 0, 1), 0, 1)
                                 vl.Text = SFmt(o, o.Value)
@@ -9403,6 +8829,7 @@ function Window:_BuildSearch(field, clear)
         Lib:Connect(UIS:GetPropertyChangedSignal("OnScreenKeyboardVisible"), Refit)
         Lib:Connect(UIS:GetPropertyChangedSignal("OnScreenKeyboardSize"), Refit)
 end
+Window._BuildSearch = STAGE.Window__BuildSearch_3
 end
 
 -- ---------- 5) chat: delete / hide messages ----------
@@ -9421,32 +8848,6 @@ function Chat:DeleteMessage(msg)
                 end } } })
 end
 
-function Chat:MessageMenu(msg)
-        local items = {}
-        local name = tostring(msg.display ~= "" and msg.display or msg.name or "?")
-        local mine = tostring(msg.uid) == tostring(LocalPlayer.UserId)
-        table.insert(items, { Text = "View profile", Callback = function() self:ShowProfile(msg) end })
-        if msg.id then table.insert(items, { Text = "Reply", Callback = function() self:SetReply({ id = msg.id, name = name, text = tostring(msg.text ~= "" and msg.text or (msg.cfg and "[config]" or "[image]")):sub(1, 70) }) end }) end
-        if mine and msg.id then
-                table.insert(items, { Text = "Edit message", Callback = function() self:EditMessage(msg) end })
-                table.insert(items, { Text = "Delete message", Danger = true, Callback = function() self:DeleteMessage(msg) end })
-        end
-        table.insert(items, { Text = "Mention", Callback = function() self:Prefill(self.Input.Text .. "@" .. tostring(msg.name) .. " ") end })
-        if type(setclipboard) == "function" and tostring(msg.text or "") ~= "" then table.insert(items, { Text = "Copy text", Callback = function() setclipboard(tostring(msg.text)) end }) end
-        local link = tostring(msg.text or ""):match("https?://[^%s<>\"]+")
-        if link and type(setclipboard) == "function" then
-                link = link:gsub("[%.,;:!%?%)%]]+$", "")
-                table.insert(items, { Text = "Copy link", Callback = function() Copy(link, "Link copied") end })
-        end
-        if msg.id then table.insert(items, { Text = "Hide for me", Callback = function() self:_Remove(msg.id) end }) end
-        if not mine and msg.uid then
-                local blocked = Lib:IsBlocked(msg.uid)
-                table.insert(items, { Text = blocked and "Unblock user" or "Block user", Danger = not blocked, Callback = function()
-                        if blocked then Lib:Unblock(msg.uid) else Lib:Block(msg.uid, name) end
-                end })
-        end
-        self:Menu(items, self.LastPtr)
-end
 
 -- ---------- 6) share a config to any channel / DM / group ----------
 function Chat:ShareConfig(name, data, ch)
@@ -9534,20 +8935,14 @@ end
 
 -- ---------- 7) settings: hide ripple switch, add Touch group ----------
 local PrevSettings = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
+STAGE.Lib_BuildSettingsTab_4 = function(self, window)
         local tab = PrevSettings(self, window)
         if tab and not tab._p44 then
                 tab._p44 = true
-                pcall(function() local t = Lib.Toggles.FxRipple if t then t:SetVisible(false) end end)
-                pcall(function()
-                        local gb = tab.Subs[1]:AddLeftGroupbox("Touch", { Icon = "pointer" })
-                        gb:AddLabel("If your finger and the color picker, sliders or search results don't line up, calibrate. Tap the circle 3 times.")
-                        gb:AddButton({ Text = "Calibrate touch", Func = function() Lib:CalibrateTouch() end })
-                        gb:AddButton({ Text = "Reset calibration", Func = function() Lib:ResetTouchCal() end })
-                end)
         end
         return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_4
 
 end
 -- ===================== end patch 4.4 =====================
@@ -9560,8 +8955,7 @@ local P = {}
 Lib.Version = "4.5.0"
 Lib.ChannelsKey = Lib.ChannelsKey or "AetherChannels"
 
-P.CreateWindow = Lib.CreateWindow
-function Lib:CreateWindow(cfg)
+STAGE.Lib_CreateWindow_4 = function(self, cfg)
         cfg = cfg or {}
         if cfg.Version then self.Version = tostring(cfg.Version) end
         if cfg.ChatUrl ~= nil then self.DefaultChatUrl = cfg.ChatUrl or nil end
@@ -9575,11 +8969,11 @@ function Lib:CreateWindow(cfg)
                         if env.__AetherUI == self then env.__AetherUI = nil end
                 end)
         end
-        return P.CreateWindow(self, cfg)
+        return STAGE.Lib_CreateWindow_3(self, cfg)
 end
+Lib.CreateWindow = STAGE.Lib_CreateWindow_4
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
+STAGE.Lib_CreateChat_5 = function(self, cfg)
         cfg = cfg or {}
         if cfg.Channels == nil and getgenv then
                 local env = getgenv()
@@ -9588,8 +8982,9 @@ function Lib:CreateChat(cfg)
                         if k and env[k] ~= nil then cfg.Channels = env[k] break end
                 end
         end
-        return P.CreateChat(self, cfg)
+        return STAGE.Lib_CreateChat_4(self, cfg)
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_5
 
 -- ---------- 2) automatic touch offset ----------
 -- Thin invisible bands cover the screen. Whichever band a finger lands on tells us the exact
@@ -9665,11 +9060,11 @@ end
 function Lib:CalibrateTouch() self:Notify({ Title = "Touch", Text = "Touch is calibrated automatically.", Type = "info" }) end
 function Lib:ResetTouchCal() self.TouchCal, self.TouchDY = nil, nil end
 
-P.Unload = Lib.Unload
-function Lib:Unload()
+STAGE.Lib_Unload_3 = function(self)
         pcall(function() if P.TouchGui then P.TouchGui:Destroy() end end)
-        return P.Unload(self)
+        return STAGE.Lib_Unload_2(self)
 end
+Lib.Unload = STAGE.Lib_Unload_3
 
 -- ---------- 3) color picker: HSV / RGB sliders, copy hex, presets ----------
 local Presets = { "FFFFFF", "C8C8C8", "808080", "000000", "EF4444", "F59E0B", "10B981", "3B82F6", "8B5CF6", "EC4899" }
@@ -9782,13 +9177,12 @@ function Lib:_ExtendPicker(picker, popup, swStroke)
         end
 end
 
-P.CreateColorPicker = Lib._CreateColorPicker
-function Lib:_CreateColorPicker(owner, idx, info)
+STAGE.Lib__CreateColorPicker_2 = function(self, owner, idx, info)
         local parentF = owner.Row.Parent
         local before, hBefore = {}, {}
         for _, c in ipairs(parentF:GetChildren()) do before[c] = true end
         if owner.AddonFrame then for _, c in ipairs(owner.AddonFrame:GetChildren()) do hBefore[c] = true end end
-        local picker = P.CreateColorPicker(self, owner, idx, info)
+        local picker = STAGE.Lib__CreateColorPicker_1(self, owner, idx, info)
         local popup, swStroke
         for _, c in ipairs(parentF:GetChildren()) do
                 if not before[c] and c.Name == "Inline" then popup = c end
@@ -9804,13 +9198,13 @@ function Lib:_CreateColorPicker(owner, idx, info)
         end
         return picker
 end
+Lib._CreateColorPicker = STAGE.Lib__CreateColorPicker_2
 
 -- ---------- 4) search palette: nothing underneath can react ----------
-P.BuildSearch = Window._BuildSearch
-function Window:_BuildSearch(field, clear)
+STAGE.Window__BuildSearch_4 = function(self, field, clear)
         local before = {}
         for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-        P.BuildSearch(self, field, clear)
+        STAGE.Window__BuildSearch_3(self, field, clear)
         local results
         for _, c in ipairs(Lib.Overlay:GetChildren()) do
                 if not before[c] and c:IsA("Frame") then results = c end
@@ -9826,6 +9220,7 @@ function Window:_BuildSearch(field, clear)
         end)
         results:GetPropertyChangedSignal("Visible"):Connect(function() blocker.Visible = results.Visible end)
 end
+Window._BuildSearch = STAGE.Window__BuildSearch_4
 
 -- ---------- 5) fonts ----------
 Lib.FontValues, Lib.FontSet = { "Default" }, {}
@@ -9916,17 +9311,10 @@ function Lib:LoadUIFont()
 end
 
 -- ---------- 6) settings UI ----------
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-        local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_5 = function(self, window)
+        local tab = STAGE.Lib_BuildSettingsTab_4(self, window)
         if tab and not tab._p45 then
                 tab._p45 = true
-                pcall(function()
-                        for _, gb in ipairs(tab.Subs[1].Groupboxes) do
-                                if gb.Name == "Touch" then gb:SetVisible(false) gb.Entries = {} end
-                        end
-                end)
-                pcall(function() local o = Lib.Options.__NameFont if o then o:SetValues(Lib.FontValues) end end)
                 pcall(function()
                         local saved = Lib:LoadUIFont()
                         local gb = tab.Subs[1]:AddRightGroupbox("Typography", { Icon = "type", Collapsible = true })
@@ -9937,6 +9325,7 @@ function Lib:BuildSettingsTab(window)
         end
         return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_5
 
 end
 -- ===================== end patch 4.5 =====================
@@ -9946,37 +9335,18 @@ do
 local P = {}
 
 -- 1) springs, ripple and tab transitions off
-Lib.Fx = Lib.Fx or {}
-Lib.Fx.Springs, Lib.Fx.Ripple, Lib.Fx.TabAnim = false, false, false
 
--- 2) tab / sub-tab content appears instantly (no slide-in)
-local PrevTween = Tween
-Tween = function(inst, props, ...)
-        if typeof(inst) == "Instance" and type(props) == "table" and props.Position ~= nil then
-                local n = inst.Name
-                if n:sub(1, 5) == "Page_" or n:sub(1, 4) == "Sub_" then
-                        inst.Position = props.Position
-                        return { Completed = Signal.new(), Cancel = function() end, Play = function() end, Pause = function() end }
-                end
-        end
-        return PrevTween(inst, props, ...)
-end
-Lib.Tween = Tween
 
 -- 3) settings: no target picker for end users, no Motion group
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-        local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_6 = function(self, window)
+        local tab = STAGE.Lib_BuildSettingsTab_5(self, window)
         if tab and not tab._p46 then
                 tab._p46 = true
                 pcall(function()
                         local target = Lib.Options.__PreviewTarget
                         for _, sub in ipairs(tab.Subs) do
                                 for _, gb in ipairs(sub.Groupboxes) do
-                                        if gb.Name == "Motion" then
-                                                gb:SetVisible(false)
-                                                gb.Entries = {}
-                                        elseif gb.Name == "Preview" then
+                                        if gb.Name == "Preview" then
                                                 if target and target.Row then target.Row.Visible = false end
                                                 for _, row in ipairs(gb.Container:GetChildren()) do
                                                         if row:IsA("Frame") then
@@ -9994,18 +9364,15 @@ function Lib:BuildSettingsTab(window)
                                         end
                                 end
                         end
-                        for _, k in ipairs({ "FxSprings", "FxRipple", "FxTabAnim" }) do
-                                Lib.Options[k], Lib.Toggles[k] = nil, nil
-                        end
                 end)
         end
         return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_6
 
 -- 4) sidebar tab list: hide the scrollbar
-P.CreateWindow = Lib.CreateWindow
-function Lib:CreateWindow(cfg)
-        local win = P.CreateWindow(self, cfg)
+STAGE.Lib_CreateWindow_5 = function(self, cfg)
+        local win = STAGE.Lib_CreateWindow_4(self, cfg)
         pcall(function()
                 local tl = win.TabList
                 if tl and tl:IsA("ScrollingFrame") then
@@ -10017,6 +9384,7 @@ function Lib:CreateWindow(cfg)
         end)
         return win
 end
+Lib.CreateWindow = STAGE.Lib_CreateWindow_5
 
 end
 -- ===================== end patch 4.6 =====================
@@ -10042,50 +9410,16 @@ do
         local loaded, tick = false, 0
         local function Path() return Lib.ConfigFolder .. "/chatprefs.json" end
 
-        function Lib:LoadChatPrefs()
-                if loaded then return self.ChatPrefs end
-                loaded = true
-                if FsOk() then
-                        pcall(function()
-                                local p = Path()
-                                if not isfile(p) then return end
-                                local d = HttpService:JSONDecode(readfile(p))
-                                if type(d) ~= "table" then return end
-                                local c = self.ChatPrefs
-                                if type(d.rr) == "boolean" then c.ReadReceipts = d.rr end
-                                if type(d.ac) == "boolean" then c.AutoCorrect = d.ac end
-                                if type(d.dbl) == "string" and #d.dbl > 0 and #d.dbl <= 16 then c.DoubleTap = d.dbl end
-                                if type(d.recent) == "table" then
-                                        for _, e in ipairs(d.recent) do
-                                                if type(e) == "string" and #c.Recent < 16 then table.insert(c.Recent, e) end
-                                        end
-                                end
-                        end)
-                end
-                return self.ChatPrefs
-        end
 
-        function Lib:SaveChatPrefs()
-                if not FsOk() then return end
-                tick = tick + 1
-                local t = tick
-                task.delay(0.6, function()
-                        if t ~= tick then return end
-                        pcall(function()
-                                if not isfolder(Lib.ConfigFolder) then makefolder(Lib.ConfigFolder) end
-                                local c = Lib.ChatPrefs
-                                writefile(Path(), HttpService:JSONEncode({ rr = c.ReadReceipts, ac = c.AutoCorrect, dbl = c.DoubleTap, recent = c.Recent }))
-                        end)
-                end)
-        end
 
-        function Lib:PushRecentEmoji(e)
+        STAGE.Lib_PushRecentEmoji_1 = function(self, e)
                 local r = self.ChatPrefs.Recent
                 for i = #r, 1, -1 do if r[i] == e then table.remove(r, i) end end
                 table.insert(r, 1, e)
                 while #r > 16 do table.remove(r) end
                 self:SaveChatPrefs()
         end
+        Lib.PushRecentEmoji = STAGE.Lib_PushRecentEmoji_1
 end
 
 -- ==================== 1) ICONS: fewer dots ====================
@@ -10228,7 +9562,7 @@ do
         end
 
         local origIcon = Lib.Icon
-        function Lib.Icon(name, size, key, props, fallback)
+        STAGE.Lib_Icon_2 = function(name, size, key, props, fallback)
                 if fallback == nil then
                         local n = tostring(name)
                         fallback = Glyph[n] or n:sub(1, 1):upper()
@@ -10240,6 +9574,7 @@ do
                 end
                 return img
         end
+        Lib.Icon = STAGE.Lib_Icon_2
 
         function Lib:HasIcon(name) return ResolveIcon(name) ~= nil end
 
@@ -10321,7 +9656,7 @@ do
                 return out
         end
 
-        function Chat:_RenderReactions(item, list)
+        STAGE.Chat__RenderReactions_1 = function(self, item, list)
                 local col = item and item:FindFirstChild("Col")
                 if not col then return end
                 local meta = self.Meta[item]
@@ -10352,6 +9687,7 @@ do
                 local need = math.min(maxCol, #list * 46 + 6)
                 if col.Size.X.Offset < need then col.Size = UDim2.new(0, need, 0, 0) end
         end
+        Chat._RenderReactions = STAGE.Chat__RenderReactions_1
 
         function Chat:_SetReactions(id, list, evId)
                 local item = self.ByLid[id]
@@ -10386,78 +9722,9 @@ do
         end
 
         -- full emoji picker (categories, recents, paste-your-own)
-        function Chat:EmojiPicker(cb, title)
-                local Z, W, HH = 130, 330, 396
-                local dim = New("TextButton", { Text = "", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.45, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = Z, Parent = Lib.Overlay })
-                local card = Sink(New("Frame", { Size = UDim2.fromOffset(W, HH), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), ZIndex = Z + 1,
-                        Theme = { BackgroundColor3 = "Bg" }, Parent = dim }))
-                Corner(card, 10) Stroke(card)
-                New("UIScale", { Scale = math.min(1, Lib.Overlay.AbsoluteSize.X / (W + 20), Lib.Overlay.AbsoluteSize.Y / (HH + 20)), Parent = card })
-                New("TextLabel", { Text = title or "Pick an emoji", Font = Lib.FontBold, TextSize = 14, Size = UDim2.new(1, -80, 0, 30), Position = UDim2.fromOffset(12, 0),
-                        TextXAlignment = LEFT, ZIndex = Z + 2, Parent = card })
-                local close = New("TextButton", { Text = "Close", TextSize = 12, Size = UDim2.fromOffset(52, 22), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 4),
-                        BackgroundTransparency = 0, ZIndex = Z + 2, Theme = { BackgroundColor3 = "Field", TextColor3 = "Text" }, Parent = card })
-                Corner(close, 5)
-                local function Close() if dim.Parent then dim:Destroy() end end
-                close.Activated:Connect(Close)
-                dim.Activated:Connect(Close)
-                local tabH = H(30)
-                local bar = New("Frame", { Size = UDim2.new(1, -20, 0, tabH), Position = UDim2.fromOffset(10, 34), BackgroundTransparency = 1, ZIndex = Z + 2, Parent = card })
-                List(bar, 4, Enum.FillDirection.Horizontal)
-                local grid = New("ScrollingFrame", { Size = UDim2.new(1, -16, 1, -(tabH + 34 + 6 + 44)), Position = UDim2.fromOffset(8, 34 + tabH + 6), AutomaticCanvasSize = Y,
-                        ScrollBarThickness = 3, ZIndex = Z + 2, Parent = card })
-                New("UIGridLayout", { CellSize = UDim2.fromOffset(38, 38), CellPadding = UDim2.fromOffset(2, 2), SortOrder = Enum.SortOrder.LayoutOrder, Parent = grid })
-                local tabs = {}
-                local function Fill(i)
-                        for _, c in ipairs(grid:GetChildren()) do if not c:IsA("UIGridLayout") then c:Destroy() end end
-                        local list = {}
-                        if i == 0 then
-                                for _, e in ipairs(Lib.ChatPrefs.Recent) do list[#list + 1] = e end
-                        else
-                                for w in Cats[i][3]:gmatch("%S+") do list[#list + 1] = w end
-                        end
-                        if #list == 0 then
-                                New("TextLabel", { Text = "Nothing here yet. React to something first.", TextSize = 12, Size = UDim2.new(1, 0, 0, 30), ZIndex = Z + 3, Theme = { TextColor3 = "Dim" }, Parent = grid })
-                        end
-                        for n, e in ipairs(list) do
-                                local b = New("TextButton", { Text = e, TextSize = 22, LayoutOrder = n, BackgroundTransparency = 1, BackgroundColor3 = Lib.Theme.FieldHover, ZIndex = Z + 3, Parent = grid })
-                                Corner(b, 6)
-                                b.MouseEnter:Connect(function() Tween(b, { BackgroundTransparency = 0.3 }, 0.06) end)
-                                b.MouseLeave:Connect(function() Tween(b, { BackgroundTransparency = 1 }, 0.08) end)
-                                b.Activated:Connect(function() Close() Safe(cb, e) end)
-                        end
-                        for k, t in pairs(tabs) do
-                                t.BackgroundColor3 = (k == i) and Lib.Theme.Accent or Lib.Theme.Field
-                        end
-                end
-                local n = #Cats + 1
-                for i = 0, #Cats do
-                        local b = New("TextButton", { Text = i == 0 and "🕘" or Cats[i][1], TextSize = 16, Size = UDim2.new(1 / n, -4, 1, 0), LayoutOrder = i + 1, BackgroundTransparency = 0, ZIndex = Z + 3,
-                                Theme = { BackgroundColor3 = "Field" }, Parent = bar })
-                        Corner(b, 6)
-                        tabs[i] = b
-                        b.Activated:Connect(function() Fill(i) end)
-                end
-                local box = New("TextBox", { Text = "", PlaceholderText = "Paste any emoji...", PlaceholderColor3 = Lib.Theme.Dim, TextSize = 13, Size = UDim2.new(1, -84, 0, 28),
-                        AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -8), BackgroundTransparency = 0, TextXAlignment = LEFT, ZIndex = Z + 2,
-                        Theme = { BackgroundColor3 = "Field", TextColor3 = "Text" }, Parent = card })
-                Corner(box, 5) Pad(box, 8, 0, 8, 0)
-                local use = New("TextButton", { Text = "Use", TextSize = 12, Size = UDim2.fromOffset(56, 28), AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -10, 1, -8),
-                        BackgroundTransparency = 0, ZIndex = Z + 2, Theme = { BackgroundColor3 = "Accent", TextColor3 = "OnAccent" }, Parent = card })
-                Corner(use, 5)
-                local function Take()
-                        local t = Trim(box.Text)
-                        if t == "" then return end
-                        Close()
-                        Safe(cb, t)
-                end
-                use.Activated:Connect(Take)
-                box.FocusLost:Connect(function(enter) if enter then Take() end end)
-                Fill(#Lib.ChatPrefs.Recent > 0 and 0 or 1)
-        end
 
         -- the actions shared by the PC right-click menu and the mobile sheet
-        function Chat:_MenuItems(msg)
+        STAGE.Chat__MenuItems_1 = function(self, msg)
                 local name = tostring((msg.display ~= nil and msg.display ~= "") and msg.display or msg.name or "?")
                 local mine = tostring(msg.uid) == tostring(LocalPlayer.UserId)
                 local A, B, C, D = {}, {}, {}, {}
@@ -10491,9 +9758,10 @@ do
                 end
                 return { A, B, C, D }
         end
+        Chat._MenuItems = STAGE.Chat__MenuItems_1
 
         -- PC: right-click menu. Touch: the Discord-style sheet.
-        function Chat:OpenMessageMenu(msg, touch)
+        STAGE.Chat_OpenMessageMenu_1 = function(self, msg, touch)
                 if not msg then return end
                 if touch or Lib.Touch then self:MessageSheet(msg) return end
                 local items = {}
@@ -10505,6 +9773,7 @@ do
                 end
                 self:Menu(items, self.LastPtr)
         end
+        Chat.OpenMessageMenu = STAGE.Chat_OpenMessageMenu_1
 
         -- the old "tap a message" handler: opening the menu now takes a right-click (PC) or a long-press (mobile)
         function Chat:MessageMenu() end
@@ -10595,7 +9864,7 @@ do
         end
 
         -- per message: right-click (PC), long-press (touch), double-tap / double-click (react)
-        function Chat:_HookItem(item, msg)
+        STAGE.Chat__HookItem_1 = function(self, item, msg)
                 if not (msg and msg.id) then return end
                 local lastTap = 0
                 item.Activated:Connect(function()
@@ -10629,6 +9898,7 @@ do
                         end)
                 end)
         end
+        Chat._HookItem = STAGE.Chat__HookItem_1
 
         -- PC only: a little bar (quick reactions, add reaction, reply, more) follows the message under the mouse
         function Chat:_InitReactUI()
@@ -10710,8 +9980,7 @@ do
                 end)
         end
 
-        P.AddMessage = Chat.AddMessage
-        function Chat:AddMessage(msg)
+        STAGE.Chat_AddMessage_3 = function(self, msg)
                 if type(msg) == "table" and msg.type == "react" then
                         if msg.id and self.Seen[msg.id] then return nil end
                         if msg.id then self.Seen[msg.id] = true end
@@ -10719,7 +9988,7 @@ do
                         return nil
                 end
                 local last = self.Items[#self.Items]
-                local res = P.AddMessage(self, msg)
+                local res = STAGE.Chat_AddMessage_2(self, msg)
                 local item = self.Items[#self.Items]
                 local meta = item and item ~= last and self.Meta[item]
                 if meta and meta.msg == msg and msg.id then
@@ -10731,12 +10000,12 @@ do
                 end
                 return res
         end
+        Chat.AddMessage = STAGE.Chat_AddMessage_3
 end
 
 -- ==================== 3) READ RECEIPTS (DMs only) ====================
 do
-        P.Do = Chat._Do
-        function Chat:_Do(path, query, method, body, room)
+        STAGE.Chat__Do_4 = function(self, path, query, method, body, room)
                 if path == "/poll" and room == nil and type(self.Room) == "string" and self.Room:sub(1, 3) == "dm:" then
                         query = query or {}
                         if query.peek == nil then
@@ -10746,15 +10015,16 @@ do
                                 query.seen = (pr.ReadReceipts and shown and not self.Blocked) and "1" or "0"
                         end
                         local at = self.Room
-                        local res = P.Do(self, path, query, method, body, room)
+                        local res = STAGE.Chat__Do_3(self, path, query, method, body, room)
                         if res and res.StatusCode == 200 and query.peek == nil then
                                 local d = Decode(res)
                                 if d then pcall(function() self:_ApplyRead(at, d) end) end
                         end
                         return res
                 end
-                return P.Do(self, path, query, method, body, room)
+                return STAGE.Chat__Do_3(self, path, query, method, body, room)
         end
+        Chat._Do = STAGE.Chat__Do_4
 
         function Chat:_ApplyRead(room, d)
                 if room ~= self.Room then return end
@@ -10767,7 +10037,7 @@ do
         end
 
         -- "Read 12:34" under your newest message, only when they have seen it
-        function Chat:_PlaceRead()
+        STAGE.Chat__PlaceRead_1 = function(self)
                 if self._seenLbl then pcall(function() self._seenLbl:Destroy() end) self._seenLbl = nil end
                 local rm = self.ReadMark
                 if not rm or self.Room:sub(1, 3) ~= "dm:" or not Lib.ChatPrefs.ReadReceipts then return end
@@ -10789,13 +10059,14 @@ do
                         end
                 end
         end
+        Chat._PlaceRead = STAGE.Chat__PlaceRead_1
 
-        P.SetChannel = Chat.SetChannel
-        function Chat:SetChannel(i)
+        STAGE.Chat_SetChannel_4 = function(self, i)
                 self.ReadMark, self._acUndo, self._hoverItem = nil, nil, nil
                 if self._seenLbl then pcall(function() self._seenLbl:Destroy() end) self._seenLbl = nil end
-                return P.SetChannel(self, i)
+                return STAGE.Chat_SetChannel_3(self, i)
         end
+        Chat.SetChannel = STAGE.Chat_SetChannel_4
 end
 
 -- ==================== 4) AUTO CORRECT ====================
@@ -10855,23 +10126,6 @@ do
         end
 
         -- blocking: asks the worker (LanguageTool) about words we don't know yet
-        function Chat:_ACFetch(words)
-                if os.clock() < AC.cool then return false end
-                local need = {}
-                for _, w in ipairs(words) do if AC.cache[w] == nil then need[#need + 1] = w end end
-                for i = 1, #need, 8 do
-                        local part = {}
-                        for j = i, math.min(i + 7, #need) do part[#part + 1] = need[j] end
-                        local d = Decode(self:_Do("/spell", { w = table.concat(part, ",") }))
-                        if not (d and d.ok and type(d.r) == "table") then AC.cool = os.clock() + 8 return false end
-                        for _, w in ipairs(part) do
-                                local v = d.r[w]
-                                if type(v) == "string" then AC.cache[w] = v end
-                        end
-                        if d.busy then AC.cool = os.clock() + 6 return false end
-                end
-                return true
-        end
 
         -- live: when you type a space / punctuation, the word before it is corrected. Backspace right after to undo.
         function Chat:_InitAutoCorrect()
@@ -10931,27 +10185,27 @@ do
         end
 
         -- on send: whatever is left gets corrected too (waits up to 2.5s for the worker)
-        P.Send = Chat.Send
-        function Chat:Send(text)
+        STAGE.Chat_Send_2 = function(self, text)
                 text = Trim(text or "")
-                if text == "" or not Lib.ChatPrefs.AutoCorrect or not self.Request or self.Blocked then return P.Send(self, text) end
+                if text == "" or not Lib.ChatPrefs.AutoCorrect or not self.Request or self.Blocked then return STAGE.Chat_Send_1(self, text) end
                 local fixed, need = Lib:_ACPass(text)
-                if #need == 0 then return P.Send(self, fixed) end
+                if #need == 0 then return STAGE.Chat_Send_1(self, fixed) end
                 task.spawn(function()
                         local done = false
                         task.spawn(function() self:_ACFetch(need) done = true end)
                         local t0 = os.clock()
                         while not done and os.clock() - t0 < 2.5 do task.wait(0.05) end
                         local final = Lib:_ACPass(text)
-                        P.Send(self, final)
+                        STAGE.Chat_Send_1(self, final)
                 end)
         end
+        Chat.Send = STAGE.Chat_Send_2
 end
 
 -- ==================== 5) MULTI-SELECT PICKER + GROUP INVITES ====================
 do
         -- o = { Title, Confirm, Max, Exclude, Preselect = { users }, OnConfirm = function(list) }
-        function Chat:_MultiPick(o)
+        STAGE.Chat__MultiPick_1 = function(self, o)
                 local picked = {}
                 for _, u in ipairs(o.Preselect or {}) do if u and u.uid then picked[tostring(u.uid)] = u end end
                 local function Count() local n = 0 for _ in pairs(picked) do n = n + 1 end return n end
@@ -11005,6 +10259,7 @@ do
                 Update()
                 Lib:OpenPopup(frame, function() if frame.Parent then frame:Destroy() end end)
         end
+        Chat._MultiPick = STAGE.Chat__MultiPick_1
 
         -- gid = nil: choose the group first. gid set: tick as many people as you want, one tap invites them all.
         function Chat:InviteToGroup(gid, preselect)
@@ -11059,9 +10314,8 @@ do
 end
 
 -- ==================== 6) HOOKS + SETTINGS ====================
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-        local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_6 = function(self, cfg)
+        local chat = STAGE.Lib_CreateChat_5(self, cfg)
         if chat and not chat._p47 then
                 chat._p47 = true
                 Lib:LoadChatPrefs()
@@ -11070,10 +10324,10 @@ function Lib:CreateChat(cfg)
         end
         return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_6
 
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-        local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_7 = function(self, window)
+        local tab = STAGE.Lib_BuildSettingsTab_6(self, window)
         if tab and not tab._p47 then
                 tab._p47 = true
                 pcall(function()
@@ -11102,6 +10356,7 @@ function Lib:BuildSettingsTab(window)
         end
         return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_7
 
 end
 -- ===================== end patch 4.7 =====================
@@ -11408,12 +10663,12 @@ function Chat:EmojiPicker(cb, title)
         Lib:LoadEmojis(Ready)
 end
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-        local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_7 = function(self, cfg)
+        local chat = STAGE.Lib_CreateChat_6(self, cfg)
         task.delay(3, function() if not Lib.Unloaded then Lib:LoadEmojis() end end)
         return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_7
 
 end
 -- ===================== end patch 4.8 =====================
@@ -11483,7 +10738,7 @@ function Chat:_InitChatName()
         end
 end
 
-function Chat:Menu(items, anchor)
+STAGE.Chat_Menu_2 = function(self, items, anchor)
         local usable = {}
         for _, it in ipairs(items) do if it.Text and it.Text ~= "" then table.insert(usable, it) end end
         if #usable == 0 then return end
@@ -11522,6 +10777,7 @@ function Chat:Menu(items, anchor)
         menu.Position = UDim2.fromOffset(pos.X, pos.Y)
         Lib:OpenPopup(menu, function() menu:Destroy() end, typeof(anchor) == "Instance" and anchor or nil)
 end
+Chat.Menu = STAGE.Chat_Menu_2
 
 function Chat:LeaveGroup(ch)
         ch = ch or self.Channels[self.ChIndex]
@@ -11595,9 +10851,8 @@ function Chat:_InitLeave()
         self:_RefreshChannel()
 end
 
-P.RefreshChannel = Chat._RefreshChannel
-function Chat:_RefreshChannel()
-        P.RefreshChannel(self)
+STAGE.Chat__RefreshChannel_2 = function(self)
+        STAGE.Chat__RefreshChannel_1(self)
         pcall(function()
                 if not self.LeaveBtn then return end
                 local ch = self.Channels[self.ChIndex]
@@ -11606,6 +10861,7 @@ function Chat:_RefreshChannel()
                 self.ChLabel.Size = UDim2.new(1, g and -56 or -30, 1, 0)
         end)
 end
+Chat._RefreshChannel = STAGE.Chat__RefreshChannel_2
 
 local function CanPin(chat)
         local r = chat.Room
@@ -11710,9 +10966,8 @@ function Chat:_InitPins()
         self:_RefreshPin()
 end
 
-P.RefreshPin = Chat._RefreshPin
-function Chat:_RefreshPin()
-        P.RefreshPin(self)
+STAGE.Chat__RefreshPin_2 = function(self)
+        STAGE.Chat__RefreshPin_1(self)
         pcall(function()
                 if not self._pinUI then return end
                 self.PinCount.Visible = false
@@ -11721,19 +10976,19 @@ function Chat:_RefreshPin()
                 self.PinX.Button.Visible = n > 0 and CanPin(self)
         end)
 end
+Chat._RefreshPin = STAGE.Chat__RefreshPin_2
 
-P.MenuItems = Chat._MenuItems
-function Chat:_MenuItems(msg)
-        local groups = P.MenuItems(self, msg)
+STAGE.Chat__MenuItems_2 = function(self, msg)
+        local groups = STAGE.Chat__MenuItems_1(self, msg)
         if msg and msg.id and CanPin(self) and type(groups[1]) == "table" then
                 local pinned = self:_IsPinned(msg.id)
                 table.insert(groups[1], { Text = pinned and "Unpin Message" or "Pin Message", Icon = "pin", Cb = function() self:PinMessage(msg, not pinned) end })
         end
         return groups
 end
+Chat._MenuItems = STAGE.Chat__MenuItems_2
 
-P.Menu = Chat.Menu
-function Chat:Menu(items, anchor)
+STAGE.Chat_Menu_3 = function(self, items, anchor)
         local picker = items[1] and items[1].Header and items[1].Text == "MAKE OWNER"
         if anchor ~= nil and anchor == self.ChBtn and not picker then
                 local cur = self.Channels[self.ChIndex]
@@ -11765,12 +11020,12 @@ function Chat:Menu(items, anchor)
                 end
                 table.insert(items, at and (at + 1) or (#items + 1), { Text = "Pinned messages (" .. #self.Pinned .. ")...", Callback = function() self:ShowPins() end })
         end
-        return P.Menu(self, items, anchor)
+        return STAGE.Chat_Menu_2(self, items, anchor)
 end
+Chat.Menu = STAGE.Chat_Menu_3
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-        local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_8 = function(self, cfg)
+        local chat = STAGE.Lib_CreateChat_7(self, cfg)
         if chat then
                 pcall(function() chat:_InitChatName() end)
                 pcall(function() chat:_InitPins() end)
@@ -11778,10 +11033,10 @@ function Lib:CreateChat(cfg)
         end
         return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_8
 
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-        local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_8 = function(self, window)
+        local tab = STAGE.Lib_BuildSettingsTab_7(self, window)
         if tab and not tab._p49 then
                 tab._p49 = true
                 pcall(function()
@@ -11803,6 +11058,7 @@ function Lib:BuildSettingsTab(window)
         end
         return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_8
 
 end
 -- ===================== end patch 4.9.1 =====================
@@ -11973,11 +11229,10 @@ local function AddJoin(self, d)
     jb.Activated:Connect(function() self:JoinFriend(u) end)
 end
 
-P.ShowFriends = Chat.ShowFriends
-function Chat:ShowFriends(startTab)
+STAGE.Chat_ShowFriends_2 = function(self, startTab)
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowFriends(self, startTab)
+    STAGE.Chat_ShowFriends_1(self, startTab)
     local dim
     for _, c in ipairs(Lib.Overlay:GetChildren()) do
         if not before[c] and c:IsA("TextButton") then dim = c end
@@ -11986,6 +11241,7 @@ function Chat:ShowFriends(startTab)
     for _, d in ipairs(dim:GetDescendants()) do pcall(AddJoin, self, d) end
     dim.DescendantAdded:Connect(function(d) task.defer(function() pcall(AddJoin, self, d) end) end)
 end
+Chat.ShowFriends = STAGE.Chat_ShowFriends_2
 
 Lib._CfgPrev = {}
 
@@ -12022,9 +11278,8 @@ function Lib:_FeatureText(data)
     return table.concat(lines, "\n")
 end
 
-P.BuildConfigCard = Lib._BuildConfigCard
-function Lib:_BuildConfigCard(chat, parent, cfg, order)
-    P.BuildConfigCard(self, chat, parent, cfg, order)
+STAGE.Lib__BuildConfigCard_2 = function(self, chat, parent, cfg, order)
+    STAGE.Lib__BuildConfigCard_1(self, chat, parent, cfg, order)
     local ok, err = pcall(function()
         local card = parent:FindFirstChild("ConfigCard")
         if not card then return end
@@ -12074,6 +11329,7 @@ function Lib:_BuildConfigCard(chat, parent, cfg, order)
     end)
     if not ok then warn("[Aether] config preview: " .. tostring(err)) end
 end
+Lib._BuildConfigCard = STAGE.Lib__BuildConfigCard_2
 
 function Chat:_ClampItem(item)
     local col = item and item:FindFirstChild("Col")
@@ -12095,7 +11351,7 @@ for _, nm in ipairs({ "_RefitBubble", "_StyleHead", "_RenderReactions" }) do
     end
 end
 
-function Chat:_PlaceDivider(item)
+STAGE.Chat__PlaceDivider_1 = function(self, item)
     self.Counter = self.Counter + 1
     local div = New("Frame", { Name = "NewDivider", Size = UDim2.new(1, 0, 0, H(22)), BackgroundTransparency = 1, LayoutOrder = item.LayoutOrder, Parent = self.List })
     item.LayoutOrder = self.Counter
@@ -12107,8 +11363,9 @@ function Chat:_PlaceDivider(item)
     table.insert(self.Items, #self.Items, div)
     self._div, self._divCount = div, 0
 end
+Chat._PlaceDivider = STAGE.Chat__PlaceDivider_1
 
-function Chat:_UpdateNewBar()
+STAGE.Chat__UpdateNewBar_1 = function(self)
     local bar, div = self.NewBar, self._div
     if not bar then return end
     if not (div and div.Parent) then bar.Visible = false return end
@@ -12116,24 +11373,24 @@ function Chat:_UpdateNewBar()
     bar.Text = "↑ " .. n .. " new message" .. (n == 1 and "" or "s") .. " · Jump"
     bar.Visible = (div.AbsolutePosition.Y + div.AbsoluteSize.Y) < (self.List.AbsolutePosition.Y + 6)
 end
+Chat._UpdateNewBar = STAGE.Chat__UpdateNewBar_1
 
-P.ClearAll = Chat._ClearAll
-function Chat:_ClearAll()
-    P.ClearAll(self)
+STAGE.Chat__ClearAll_2 = function(self)
+    STAGE.Chat__ClearAll_1(self)
     self._div, self._divCount = nil, 0
     if self.NewBar then self.NewBar.Visible = false end
 end
+Chat._ClearAll = STAGE.Chat__ClearAll_2
 
-P.Relayout = Chat._Relayout
-function Chat:_Relayout()
-    P.Relayout(self)
+STAGE.Chat__Relayout_3 = function(self)
+    STAGE.Chat__Relayout_2(self)
     if self.NewBar then self.NewBar.Position = UDim2.new(0.5, 0, 0, self.Top + 4) end
 end
+Chat._Relayout = STAGE.Chat__Relayout_3
 
-P.AddMessage = Chat.AddMessage
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_4 = function(self, msg)
     local last = self.Items[#self.Items]
-    local res = P.AddMessage(self, msg)
+    local res = STAGE.Chat_AddMessage_3(self, msg)
     local item = self.Items[#self.Items]
     if item and item ~= last and type(msg) == "table" and (msg.type == nil or msg.type == "msg") and self.Meta[item] then
         pcall(function()
@@ -12156,11 +11413,11 @@ function Chat:AddMessage(msg)
     end
     return res
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_4
 
-P.SetChannel = Chat.SetChannel
-function Chat:SetChannel(i)
+STAGE.Chat_SetChannel_5 = function(self, i)
     local ch = self.Channels[i]
-    if not ch or i == self.ChIndex then return P.SetChannel(self, i) end
+    if not ch or i == self.ChIndex then return STAGE.Chat_SetChannel_4(self, i) end
     local S = Lib:LoadChatState()
     local old = self.Channels[self.ChIndex]
     if old then
@@ -12170,13 +11427,14 @@ function Chat:SetChannel(i)
     end
     local r = math.max(tonumber(ch.read) or 0, S.reads[ch.room] or 0)
     self._divAt = r > 0 and r or nil
-    P.SetChannel(self, i)
+    STAGE.Chat_SetChannel_4(self, i)
     local d = S.drafts[ch.room]
     self.Input.Text = d or ""
     task.defer(function() self.TypingUntil = 0 end)
     Lib:SaveChatState()
     self:_QueueSidebar()
 end
+Chat.SetChannel = STAGE.Chat_SetChannel_5
 
 function Chat:_StashState()
     local S = Lib.ChatState
@@ -12197,7 +11455,7 @@ function Chat:_QueueSidebar()
     end)
 end
 
-function Chat:_RenderSidebar()
+STAGE.Chat__RenderSidebar_1 = function(self)
     local sb = self._sb
     if not (sb and sb.list.Parent and sb.card.Visible) then return end
     local S, list, rh = Lib.ChatState, sb.list, H(26)
@@ -12282,8 +11540,9 @@ function Chat:_RenderSidebar()
     local n = #self.Friends.incoming
     if self._frBtn then self._frBtn.Text = n > 0 and ("Friends · " .. n) or "Friends" end
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_1
 
-function Chat:_SidebarLayout()
+STAGE.Chat__SidebarLayout_1 = function(self)
     local sb = self._sb
     if not sb then return end
     local w = self.Frame.Size.X.Offset
@@ -12306,8 +11565,9 @@ function Chat:_SidebarLayout()
         for _, it in ipairs(self.Items) do pcall(self._ClampItem, self, it) end
     end
 end
+Chat._SidebarLayout = STAGE.Chat__SidebarLayout_1
 
-function Chat:_ApplyLayout()
+STAGE.Chat__ApplyLayout_1 = function(self)
     local S = Lib.ChatState
     local panel, frame = self.PanelObj, self.Frame
     if self.Full then self:_SidebarLayout() return end
@@ -12320,6 +11580,7 @@ function Chat:_ApplyLayout()
     end
     self:_SidebarLayout()
 end
+Chat._ApplyLayout = STAGE.Chat__ApplyLayout_1
 
 function Chat:_InitSidebar()
     if self._sb then return end
@@ -12383,20 +11644,19 @@ function Chat:_InitSidebar()
     self:_RenderSidebar()
 end
 
-P.RefreshChannel = Chat._RefreshChannel
-function Chat:_RefreshChannel()
-    P.RefreshChannel(self)
+STAGE.Chat__RefreshChannel_3 = function(self)
+    STAGE.Chat__RefreshChannel_2(self)
     self:_QueueSidebar()
 end
+Chat._RefreshChannel = STAGE.Chat__RefreshChannel_3
 
-P.SyncFriends = Chat._SyncFriends
-function Chat:_SyncFriends(fr)
-    P.SyncFriends(self, fr)
+STAGE.Chat__SyncFriends_2 = function(self, fr)
+    STAGE.Chat__SyncFriends_1(self, fr)
     self:_QueueSidebar()
 end
+Chat._SyncFriends = STAGE.Chat__SyncFriends_2
 
-P.Menu = Chat.Menu
-function Chat:Menu(items, anchor)
+STAGE.Chat_Menu_4 = function(self, items, anchor)
     if anchor ~= nil and anchor == self.ChBtn then
         local favs = {}
         for i, ch in ipairs(self.Channels) do
@@ -12409,12 +11669,12 @@ function Chat:Menu(items, anchor)
             for k, f in ipairs(favs) do table.insert(items, 1 + k, f) end
         end
     end
-    return P.Menu(self, items, anchor)
+    return STAGE.Chat_Menu_3(self, items, anchor)
 end
+Chat.Menu = STAGE.Chat_Menu_4
 
-P.HookItem = Chat._HookItem
-function Chat:_HookItem(item, msg)
-    P.HookItem(self, item, msg)
+STAGE.Chat__HookItem_2 = function(self, item, msg)
+    STAGE.Chat__HookItem_1(self, item, msg)
     if not (Lib.Touch and msg and msg.id) then return end
     local last = 0
     item.Activated:Connect(function()
@@ -12429,10 +11689,10 @@ function Chat:_HookItem(item, msg)
         end)
     end)
 end
+Chat._HookItem = STAGE.Chat__HookItem_2
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_9 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_8(self, cfg)
     if chat and not chat._p50 then
         chat._p50 = true
         local ok, err = pcall(function() chat:_InitSidebar() end)
@@ -12440,10 +11700,10 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_9
 
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_9 = function(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_8(self, window)
     if tab and not tab._p50 then
         tab._p50 = true
         pcall(function()
@@ -12464,6 +11724,7 @@ function Lib:BuildSettingsTab(window)
     end
     return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_9
 
 end
 -- ===================== end patch 5.0 =====================
@@ -12478,24 +11739,6 @@ do
     local loaded, tick = false, 0
     local function Path() return Lib.ConfigFolder .. "/groupicons.json" end
 
-    function Lib:LoadGroupIcons()
-        if loaded then return self.GroupIcons end
-        loaded = true
-        if FsOk() then
-            pcall(function()
-                local p = Path()
-                if not isfile(p) then return end
-                local d = HttpService:JSONDecode(readfile(p))
-                if type(d) ~= "table" then return end
-                for gid, e in pairs(d) do
-                    if type(gid) == "string" and type(e) == "table" and e.id ~= nil and #tostring(e.id) < 80 then
-                        self.GroupIcons[gid] = { id = tostring(e.id), mime = type(e.mime) == "string" and e.mime or "image/png", shared = e.shared == true }
-                    end
-                end
-            end)
-        end
-        return self.GroupIcons
-    end
 
     function Lib:SaveGroupIcons()
         if not FsOk() then return end
@@ -12545,12 +11788,11 @@ function Chat:ChooseGroupIcon(ch)
     self:PickSearch()
 end
 
-P.ShowResults = Chat.ShowResults
-function Chat:ShowResults(q)
+STAGE.Chat_ShowResults_4 = function(self, q)
     local pk = self._iconPick
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowResults(self, q)
+    STAGE.Chat_ShowResults_3(self, q)
     if not pk then return end
     pk.shown = true
     local dim
@@ -12563,9 +11805,9 @@ function Chat:ShowResults(q)
         end)
     end
 end
+Chat.ShowResults = STAGE.Chat_ShowResults_4
 
-P.SendImage = Chat.SendImage
-function Chat:SendImage(payload)
+STAGE.Chat_SendImage_2 = function(self, payload)
     local pk = self._iconPick
     if pk then
         self._iconPick = nil
@@ -12574,38 +11816,12 @@ function Chat:SendImage(payload)
             return
         end
     end
-    return P.SendImage(self, payload)
+    return STAGE.Chat_SendImage_1(self, payload)
 end
+Chat.SendImage = STAGE.Chat_SendImage_2
 
-function Chat:_SetGroupIcon(pk, payload)
-    Lib:Notify({ Title = "Group icon", Text = "Uploading...", Type = "info", Duration = 2 })
-    task.spawn(function()
-        local d = Decode(self:_Do("/upload", nil, "POST", HttpService:JSONEncode(payload), pk.room))
-        if not (d and d.ok and d.id ~= nil) then
-            Lib:Notify({ Title = "Group icon", Text = (d and d.error) or "Upload failed.", Type = "error" })
-            return
-        end
-        local entry = { id = tostring(d.id), mime = type(d.mime) == "string" and d.mime or "image/png", shared = false }
-        local res = self:_Do("/group/icon", nil, "POST", HttpService:JSONEncode({ id = pk.gid, image = d.id }), pk.room)
-        local r = Decode(res)
-        local text
-        if r and r.ok then
-            entry.shared = true
-            text = "Icon updated for «" .. pk.name .. "»."
-        elseif r and r.error and res and res.StatusCode ~= 404 then
-            Lib:Notify({ Title = "Group icon", Text = tostring(r.error), Type = "error" })
-            return
-        else
-            text = "Icon set for you. Others will see it once your worker supports /group/icon."
-        end
-        Lib:LoadGroupIcons()[pk.gid] = entry
-        Lib:SaveGroupIcons()
-        self:_QueueSidebar()
-        Lib:Notify({ Title = "Group icon", Text = text, Type = "success", Duration = 4 })
-    end)
-end
 
-function Chat:ClearGroupIcon(ch)
+STAGE.Chat_ClearGroupIcon_1 = function(self, ch)
     if not (ch and ch.gid) then return end
     local gid = tostring(ch.gid)
     local I = Lib:LoadGroupIcons()
@@ -12623,6 +11839,7 @@ function Chat:ClearGroupIcon(ch)
         end)
     end
 end
+Chat.ClearGroupIcon = STAGE.Chat_ClearGroupIcon_1
 
 function Chat:GroupIconMenu(ch, anchor)
     local items = { { Text = "Change group icon...", Callback = function() self:ChooseGroupIcon(ch) end } }
@@ -12632,8 +11849,7 @@ function Chat:GroupIconMenu(ch, anchor)
     self:Menu(items, anchor)
 end
 
-P.Menu = Chat.Menu
-function Chat:Menu(items, anchor)
+STAGE.Chat_Menu_5 = function(self, items, anchor)
     local cur = self.Channels[self.ChIndex]
     if anchor ~= nil and anchor == self.ChBtn and cur and cur.kind == "grp" then
         local at
@@ -12646,12 +11862,12 @@ function Chat:Menu(items, anchor)
             table.insert(items, pos + 1, { Text = "Remove group icon", Danger = true, Callback = function() self:ClearGroupIcon(cur) end })
         end
     end
-    return P.Menu(self, items, anchor)
+    return STAGE.Chat_Menu_4(self, items, anchor)
 end
+Chat.Menu = STAGE.Chat_Menu_5
 
-P.SyncRooms = Chat._SyncRooms
-function Chat:_SyncRooms(dms, groups)
-    P.SyncRooms(self, dms, groups)
+STAGE.Chat__SyncRooms_3 = function(self, dms, groups)
+    STAGE.Chat__SyncRooms_2(self, dms, groups)
     pcall(function()
         local I, changed = Lib:LoadGroupIcons(), false
         for _, g in ipairs(type(groups) == "table" and groups or {}) do
@@ -12683,10 +11899,10 @@ function Chat:_SyncRooms(dms, groups)
         end
     end)
 end
+Chat._SyncRooms = STAGE.Chat__SyncRooms_3
 
-P.RenderSidebar = Chat._RenderSidebar
-function Chat:_RenderSidebar()
-    P.RenderSidebar(self)
+STAGE.Chat__RenderSidebar_2 = function(self)
+    STAGE.Chat__RenderSidebar_1(self)
     local sb = self._sb
     if not (sb and sb.list.Parent and sb.card.Visible) then return end
     local ok, err = pcall(function()
@@ -12735,6 +11951,7 @@ function Chat:_RenderSidebar()
     end)
     if not ok then warn("[Aether] group icons: " .. tostring(err)) end
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_2
 
 end
 -- ===================== end patch 5.1 =====================
@@ -12746,7 +11963,7 @@ Lib.Version = "5.2.0"
 
 -- ---------- discord-style popover ----------
 -- spec = { Name, Sub, Glyph, Uid, Group, Sections = { { {Text, Icon, Cb, Danger, Hint}, ... }, ... } }
-function Chat:_PopMenu(spec, anchor)
+STAGE.Chat__PopMenu_1 = function(self, spec, anchor)
     local W, rh, sc = 224, H(32), Lib.Scale
     local secs = {}
     for _, s in ipairs(spec.Sections) do if #s > 0 then secs[#secs + 1] = s end end
@@ -12827,10 +12044,10 @@ function Chat:_PopMenu(spec, anchor)
     menu.Position = UDim2.fromOffset(pos.X, pos.Y)
     Lib:OpenPopup(menu, function() menu:Destroy() end, anchor)
 end
+Chat._PopMenu = STAGE.Chat__PopMenu_1
 
 -- ---------- the chevron menu ----------
-P.ChannelMenu = Chat.ChannelMenu
-function Chat:ChannelMenu()
+STAGE.Chat_ChannelMenu_3 = function(self)
     local cur = self.Channels[self.ChIndex]
     if not cur then return end
     local me = LocalPlayer.UserId
@@ -12897,7 +12114,7 @@ function Chat:ChannelMenu()
 
     -- no sidebar in Compact layout, so the menu is the only way to switch / start conversations
     if not self.Wide then
-        Add(E, "Switch Conversation...", "list", function() P.ChannelMenu(self) end)
+        Add(E, "Switch Conversation...", "list", function() STAGE.Chat_ChannelMenu_2(self) end)
         Add(E, "New DM...", "message-square", function()
             self:PickUser(function(u) self:OpenDM(u.uid, u.name, u.display) end, "DM who?")
         end)
@@ -12908,6 +12125,7 @@ function Chat:ChannelMenu()
 
     self:_PopMenu(spec, self.ChBtn)
 end
+Chat.ChannelMenu = STAGE.Chat_ChannelMenu_3
 
 -- ---------- avatars in the header bar ----------
 function Chat:_UpdateHeaderAvatar()
@@ -12936,16 +12154,15 @@ function Chat:_UpdateHeaderAvatar()
     if ch.kind == "dm" then GetAvatar(ch.uid, Set) else self:_IconAsset(entry, ch.room, Set) end
 end
 
-P.RefreshChannel = Chat._RefreshChannel
-function Chat:_RefreshChannel()
-    P.RefreshChannel(self)
+STAGE.Chat__RefreshChannel_4 = function(self)
+    STAGE.Chat__RefreshChannel_3(self)
     pcall(function() self:_UpdateHeaderAvatar() end)
 end
+Chat._RefreshChannel = STAGE.Chat__RefreshChannel_4
 
 -- ---------- avatars in the sidebar DM rows ----------
-P.RenderSidebar = Chat._RenderSidebar
-function Chat:_RenderSidebar()
-    P.RenderSidebar(self)
+STAGE.Chat__RenderSidebar_3 = function(self)
+    STAGE.Chat__RenderSidebar_2(self)
     local sb = self._sb
     if not (sb and sb.list.Parent and sb.card.Visible) then return end
     local ok, err = pcall(function()
@@ -12982,6 +12199,7 @@ function Chat:_RenderSidebar()
     end)
     if not ok then warn("[Aether] dm avatars: " .. tostring(err)) end
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_3
 
 end
 -- ===================== end patch 5.2 =====================
@@ -13011,37 +12229,18 @@ do
             end
         end)
     end
-    function Lib:GetNotif(room)
-        Load()
-        return self.ChatNotif[room] or "all"
-    end
-    function Lib:SetNotif(room, mode)
-        Load()
-        self.ChatNotif[room] = (mode == "mentions" or mode == "none") and mode or nil
-        if not FsOk() then return end
-        tick = tick + 1
-        local t = tick
-        task.delay(0.6, function()
-            if t ~= tick then return end
-            pcall(function()
-                if not isfolder(Lib.ConfigFolder) then makefolder(Lib.ConfigFolder) end
-                writefile(Path(), HttpService:JSONEncode(Lib.ChatNotif))
-            end)
-        end)
-    end
 end
 
 -- toasts can be silenced for the duration of one call
-P.Notify = Lib.Notify
-function Lib:Notify(a, b, c)
+STAGE.Lib_Notify_2 = function(self, a, b, c)
     if Lib._quiet then return end
-    return P.Notify(self, a, b, c)
+    return STAGE.Lib_Notify_1(self, a, b, c)
 end
+Lib.Notify = STAGE.Lib_Notify_2
 
 -- ==================== B) text formatting ====================
 -- Control characters are used as temporary tokens so the original _Rich (mentions, links) can be reused.
-P.Rich = Chat._Rich
-function Chat:_Rich(text, meta)
+STAGE.Chat__Rich_2 = function(self, text, meta)
     text = tostring(text or "")
     text = (text:gsub("[\1-\8\11\12\14-\31]", ""))
     local st = {}
@@ -13072,7 +12271,7 @@ function Chat:_Rich(text, meta)
     end
     if not okb or #stack > 0 then text = text:gsub("\2/?[BIS]+\3", "") end
 
-    local s = P.Rich(self, text)
+    local s = STAGE.Chat__Rich_1(self, text)
     local TAG = { B = "<b>", ["/B"] = "</b>", I = "<i>", ["/I"] = "</i>", S = "<s>", ["/S"] = "</s>", BI = "<b><i>", ["/BI"] = "</i></b>" }
     for _ = 1, 4 do
         local n
@@ -13093,6 +12292,7 @@ function Chat:_Rich(text, meta)
     end
     return s
 end
+Chat._Rich = STAGE.Chat__Rich_2
 
 -- renders the first text segment of a message (the whole text for normal messages)
 function Chat:_BodyText(meta)
@@ -13174,7 +12374,7 @@ function Chat:_CodeBlock(parent, seg, order)
     return box
 end
 
-function Chat:_RenderSegments(item, meta)
+STAGE.Chat__RenderSegments_1 = function(self, item, meta)
     local col = item:FindFirstChild("Col")
     local bubble = col and col:FindFirstChild("Bubble")
     if not bubble then return end
@@ -13228,6 +12428,7 @@ function Chat:_RenderSegments(item, meta)
     Spoiler()
     self:_WidenItem(item)
 end
+Chat._RenderSegments = STAGE.Chat__RenderSegments_1
 
 -- ==================== D) Join me cards ====================
 local function ParseJoin(txt)
@@ -13237,7 +12438,7 @@ local function ParseJoin(txt)
     return { place = tonumber(place), job = job, players = tonumber(pl) or 0, max = tonumber(mx) or 0, name = Trim(name):sub(1, 40) }
 end
 
-function Chat:_BuildJoinCard(item, meta, msg, c)
+STAGE.Chat__BuildJoinCard_1 = function(self, item, meta, msg, c)
     meta.isCard = true
     meta.body.Visible = false
     local col = item:FindFirstChild("Col")
@@ -13290,6 +12491,7 @@ function Chat:_BuildJoinCard(item, meta, msg, c)
     end)
     self:_WidenItem(item)
 end
+Chat._BuildJoinCard = STAGE.Chat__BuildJoinCard_1
 
 function Chat:ShareServer()
     if game.JobId == "" then
@@ -13309,12 +12511,11 @@ function Chat:ShareServer()
 end
 
 -- ==================== E) message hooks ====================
-P.AddMessage = Chat.AddMessage
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_5 = function(self, msg)
     local quiet = type(msg) == "table" and (msg.type == nil or msg.type == "msg") and Lib:GetNotif(self.Room) == "none"
     local last = self.Items[#self.Items]
     if quiet then Lib._quiet = true end
-    local ok, res = pcall(P.AddMessage, self, msg)
+    local ok, res = pcall(STAGE.Chat_AddMessage_4, self, msg)
     Lib._quiet = false
     if not ok then error(res, 0) end
     local item = self.Items[#self.Items]
@@ -13328,33 +12529,33 @@ function Chat:AddMessage(msg)
     end
     return res
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_5
 
-P.ApplyEdit = Chat._ApplyEdit
-function Chat:_ApplyEdit(ev)
-    P.ApplyEdit(self, ev)
+STAGE.Chat__ApplyEdit_3 = function(self, ev)
+    STAGE.Chat__ApplyEdit_2(self, ev)
     local item = self.ByLid[ev.target]
     local meta = item and self.Meta[item]
     if meta and not meta.isCard then pcall(self._RenderSegments, self, item, meta) end
 end
+Chat._ApplyEdit = STAGE.Chat__ApplyEdit_3
 
 -- while searching, highlight only the first text segment (the code blocks are separate objects)
-P.ApplySearch = Chat.ApplySearch
-function Chat:ApplySearch(keep)
+STAGE.Chat_ApplySearch_2 = function(self, keep)
     local swapped = {}
     for _, it in ipairs(self.Items) do
         local m = self.Meta[it]
         if m and m.s1 ~= nil then swapped[m] = m.txt m.txt = m.s1 end
     end
-    local ok, err = pcall(P.ApplySearch, self, keep)
+    local ok, err = pcall(STAGE.Chat_ApplySearch_1, self, keep)
     for m, t in pairs(swapped) do m.txt = t end
     if not ok then warn("[Aether] search: " .. tostring(err)) end
 end
+Chat.ApplySearch = STAGE.Chat_ApplySearch_2
 
 -- ==================== F) sending: lengths, no auto-correct on code / cards ====================
-P.Send = Chat.Send
-function Chat:Send(text)
+STAGE.Chat_Send_3 = function(self, text)
     text = Trim(text or "")
-    if text == "" then return P.Send(self, text) end
+    if text == "" then return STAGE.Chat_Send_2(self, text) end
     local code = text:find("```", 1, true) ~= nil
     local card = text:sub(1, 6) == "[join|"
     local cap = code and 1500 or (card and 240 or (self._baseMax or 200))
@@ -13363,10 +12564,11 @@ function Chat:Send(text)
     if code and cut and (select(2, text:gsub("```", "")) % 2 == 1) then text = text .. "\n```" end
     local ac = Lib.ChatPrefs and Lib.ChatPrefs.AutoCorrect
     if (code or card) and Lib.ChatPrefs then Lib.ChatPrefs.AutoCorrect = false end
-    local ok, err = pcall(P.Send, self, text)
+    local ok, err = pcall(STAGE.Chat_Send_2, self, text)
     if Lib.ChatPrefs then Lib.ChatPrefs.AutoCorrect = ac end
     if not ok then error(err, 0) end
 end
+Chat.Send = STAGE.Chat_Send_3
 
 -- ==================== G) the + button in the input bar ====================
 function Chat:_InitBar()
@@ -13479,26 +12681,8 @@ function Chat:_InitEmoji()
 end
 
 -- ==================== I) notification settings ====================
-function Chat:NotifMenu(ch)
-    local mode = Lib:GetNotif(ch.room)
-    local function Opt(text, icon, m, msg)
-        return { Text = text, Icon = icon, Hint = mode == m and "✓" or nil, Cb = function()
-            Lib:SetNotif(ch.room, m)
-            if m ~= "all" then ch.unread = 0 end
-            self:_RefreshChannel()
-            Lib:Notify({ Title = "Notifications", Text = msg, Type = "success", Duration = 3 })
-        end }
-    end
-    local label = ch.kind == "dm" and ("@" .. tostring(ch.name)) or (ch.kind == "grp" and ("«" .. tostring(ch.name) .. "»") or ("#" .. tostring(ch.name)))
-    self:_PopMenu({ Name = "Notifications", Sub = label, Glyph = "🔔", Sections = { {
-        Opt("All Messages", "bell", "all", "You'll be notified for every message in " .. label .. "."),
-        Opt("Only @mentions", "at-sign", "mentions", "Only mentions and replies in " .. label .. " will get your attention."),
-        Opt("Nothing", "bell-off", "none", label .. " is muted. No badges or popups."),
-    } } }, self.ChBtn)
-end
 
-P.PopMenu = Chat._PopMenu
-function Chat:_PopMenu(spec, anchor)
+STAGE.Chat__PopMenu_2 = function(self, spec, anchor)
     if anchor ~= nil and anchor == self.ChBtn and spec.Name ~= "Notifications" and spec.Sections and spec.Sections[2] then
         local cur = self.Channels[self.ChIndex]
         if cur then
@@ -13507,12 +12691,12 @@ function Chat:_PopMenu(spec, anchor)
                 Hint = m == "all" and "All" or (m == "mentions" and "@" or "Off"), Cb = function() self:NotifMenu(cur) end })
         end
     end
-    return P.PopMenu(self, spec, anchor)
+    return STAGE.Chat__PopMenu_1(self, spec, anchor)
 end
+Chat._PopMenu = STAGE.Chat__PopMenu_2
 
 -- DM / group unread counts arrive with every poll; zero them for muted rooms before the chat sees them
-P.SyncRooms = Chat._SyncRooms
-function Chat:_SyncRooms(dms, groups)
+STAGE.Chat__SyncRooms_4 = function(self, dms, groups)
     local function Filter(d, room)
         local m = room and Lib:GetNotif(room) or "all"
         if m == "all" then return end
@@ -13529,13 +12713,13 @@ function Chat:_SyncRooms(dms, groups)
             if g.id ~= nil then Filter(g, "grp:" .. tostring(g.id)) end
         end
     end)
-    return P.SyncRooms(self, dms, groups)
+    return STAGE.Chat__SyncRooms_3(self, dms, groups)
 end
+Chat._SyncRooms = STAGE.Chat__SyncRooms_4
 
 -- public channel "peek" requests only return a count, so a muted channel always reports 0
-P.Do = Chat._Do
-function Chat:_Do(path, query, method, body, room)
-    local res = P.Do(self, path, query, method, body, room)
+STAGE.Chat__Do_5 = function(self, path, query, method, body, room)
+    local res = STAGE.Chat__Do_4(self, path, query, method, body, room)
     if path == "/poll" and type(query) == "table" and query.peek and room and Lib:GetNotif(room) ~= "all" and res and res.StatusCode == 200 then
         local d = Decode(res)
         if d and d.ok then
@@ -13545,11 +12729,11 @@ function Chat:_Do(path, query, method, body, room)
     end
     return res
 end
+Chat._Do = STAGE.Chat__Do_5
 
 -- bell-off icon + dimmed name on muted rows
-P.RenderSidebar = Chat._RenderSidebar
-function Chat:_RenderSidebar()
-    P.RenderSidebar(self)
+STAGE.Chat__RenderSidebar_4 = function(self)
+    STAGE.Chat__RenderSidebar_3(self)
     local sb = self._sb
     if not (sb and sb.list.Parent and sb.card.Visible) then return end
     local ok, err = pcall(function()
@@ -13579,6 +12763,7 @@ function Chat:_RenderSidebar()
     end)
     if not ok then warn("[Aether] muted rows: " .. tostring(err)) end
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_4
 
 -- ==================== J) init ====================
 function Chat:_InitP53()
@@ -13603,15 +12788,15 @@ function Chat:_InitP53()
     end)
 end
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_10 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_9(self, cfg)
     if chat and not chat._p53 then
         chat._p53 = true
         chat:_InitP53()
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_10
 
 end
 -- ===================== end patch 5.3 =====================
@@ -13660,8 +12845,7 @@ function Lib:_SetFsScale(key, on)
 end
 
 -- ---------- 2) code blocks up to 10k characters ----------
-P.Send = Chat.Send
-function Chat:Send(text)
+STAGE.Chat_Send_4 = function(self, text)
         text = Trim(text or "")
         if #text > 1500 and text:find("```", 1, true) then
                 if self.Blocked then return end
@@ -13682,36 +12866,10 @@ function Chat:Send(text)
                 end)
                 return
         end
-        return P.Send(self, text)
+        return STAGE.Chat_Send_3(self, text)
 end
+Chat.Send = STAGE.Chat_Send_4
 
-function Chat:CodeComposer()
-        local langBox
-        Lib:Dialog({ Title = "Share code", Text = "Paste or type your code (up to " .. CODE_MAX .. " characters). People can copy it, nothing runs automatically.",
-                Extra = function(card)
-                        local lf = New("Frame", { Size = UDim2.new(1, 0, 0, H(26)), LayoutOrder = 3, ZIndex = 102, Theme = { BackgroundColor3 = "Field" }, Parent = card })
-                        Corner(lf, 5) Stroke(lf, "Stroke", 1, 0.3)
-                        langBox = New("TextBox", { Text = "lua", PlaceholderText = "language (optional)", PlaceholderColor3 = Lib.Theme.Dim, TextSize = 12,
-                                Size = UDim2.new(1, -16, 1, 0), Position = UDim2.fromOffset(8, 0), TextXAlignment = LEFT, ZIndex = 103, Parent = lf })
-                        local f = New("Frame", { Size = UDim2.new(1, 0, 0, 180), LayoutOrder = 3, ZIndex = 102, ClipsDescendants = true, Theme = { BackgroundColor3 = "Field" }, Parent = card })
-                        Corner(f, 5) Stroke(f, "Stroke", 1, 0.3)
-                        return New("TextBox", { Text = "", PlaceholderText = "Your code...", PlaceholderColor3 = Lib.Theme.Dim, MultiLine = true, TextWrapped = false,
-                                Font = Enum.Font.Code, TextSize = 12, Size = UDim2.new(1, -16, 1, -12), Position = UDim2.fromOffset(8, 6), TextXAlignment = LEFT,
-                                TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 103, Parent = f })
-                end,
-                Buttons = { { Text = "Cancel" }, { Text = "Send", Primary = true, Callback = function(body)
-                        body = tostring(body or ""):gsub("\r\n", "\n"):gsub("\r", "\n")
-                        body = Trim(body)
-                        if body == "" then return end
-                        local lang = Trim(langBox and langBox.Text or ""):gsub("[^%w_%+%-%.#]", "")
-                        local msg = "```" .. lang .. "\n" .. body .. "\n```"
-                        if #msg > CODE_MAX then
-                                Lib:Notify({ Title = "Share code", Text = "That's too long to send (max " .. CODE_MAX .. " characters).", Type = "error" })
-                                return
-                        end
-                        self:Send(msg)
-                end } } })
-end
 
 -- ---------- 3) "+" menu: Share Config instead of Search Images ----------
 function Chat:ConfigShareMenu(anchor)
@@ -13736,28 +12894,20 @@ function Chat:ConfigShareMenu(anchor)
         self:_PopMenu({ Name = "Share a config", Sub = "to this chat", Glyph = "C", Sections = { items, saved } }, anchor)
 end
 
-function Chat:_PlusMenu(anchor)
-        self:_PopMenu({ Sections = { {
-                { Text = "Share Code...", Icon = "code", Cb = function() self:CodeComposer() end },
-                { Text = "Share My Server", Icon = "gamepad-2", Cb = function() self:ShareServer() end },
-                { Text = "Share Config...", Icon = "share-2", Cb = function() self:ConfigShareMenu(anchor) end },
-        } } }, anchor)
-end
 
 -- ---------- 4) mobile: hold a message to open its menu (tap does nothing) ----------
-P.OpenMessageMenu = Chat.OpenMessageMenu
-function Chat:OpenMessageMenu(msg, touch)
+STAGE.Chat_OpenMessageMenu_2 = function(self, msg, touch)
         if touch == true and msg and msg.id then
                 -- the long-press handler stamps the item right before it calls us; a plain tap never does
                 local item = self.ByLid[msg.id]
                 if not (item and os.clock() - (item:GetAttribute("lp") or -10) < 0.6) then return end
         end
-        return P.OpenMessageMenu(self, msg, touch)
+        return STAGE.Chat_OpenMessageMenu_1(self, msg, touch)
 end
+Chat.OpenMessageMenu = STAGE.Chat_OpenMessageMenu_2
 
 -- ---------- 5) new-messages bar + unread badges ----------
-P.UpdateNewBar = Chat._UpdateNewBar
-function Chat:_UpdateNewBar()
+STAGE.Chat__UpdateNewBar_2 = function(self)
         local bar, div = self.NewBar, self._div
         if not bar then return end
         if self._barDone or not (div and div.Parent) then bar.Visible = false return end
@@ -13769,18 +12919,18 @@ function Chat:_UpdateNewBar()
                 bar.Visible = false
                 return
         end
-        return P.UpdateNewBar(self)
+        return STAGE.Chat__UpdateNewBar_1(self)
 end
+Chat._UpdateNewBar = STAGE.Chat__UpdateNewBar_2
 
-P.PlaceDivider = Chat._PlaceDivider
-function Chat:_PlaceDivider(item)
-        P.PlaceDivider(self, item)
+STAGE.Chat__PlaceDivider_2 = function(self, item)
+        STAGE.Chat__PlaceDivider_1(self, item)
         self._barDone = false
 end
+Chat._PlaceDivider = STAGE.Chat__PlaceDivider_2
 
 -- DMs / groups: ignore the server's unread count when the last message is one you've already seen
-P.SyncRooms = Chat._SyncRooms
-function Chat:_SyncRooms(dms, groups)
+STAGE.Chat__SyncRooms_5 = function(self, dms, groups)
         pcall(function()
                 local S = Lib:LoadChatState()
                 local function Seen(room, d)
@@ -13798,11 +12948,12 @@ function Chat:_SyncRooms(dms, groups)
                         if g.id ~= nil then Seen("grp:" .. tostring(g.id), g) end
                 end
         end)
-        return P.SyncRooms(self, dms, groups)
+        return STAGE.Chat__SyncRooms_4(self, dms, groups)
 end
+Chat._SyncRooms = STAGE.Chat__SyncRooms_5
 
 -- ---------- 6) avatars in every people list ----------
-function Chat:PeopleBrowser(o)
+STAGE.Chat_PeopleBrowser_2 = function(self, o)
         local z, rh = o.Z or 90, H(34)
         local root = New("Frame", { Size = o.Size, Position = o.Position or UDim2.new(), BackgroundTransparency = 1, ZIndex = z, Parent = o.Parent })
         local sb = New("Frame", { Size = UDim2.new(1, 0, 0, H(26)), BackgroundTransparency = 0, ZIndex = z, Theme = { BackgroundColor3 = "Field" }, Parent = root })
@@ -13904,11 +13055,11 @@ function Chat:PeopleBrowser(o)
         Load(false)
         return { Root = root, Reload = function() Load(false) end, Refresh = Refresh, Box = box }
 end
+Chat.PeopleBrowser = STAGE.Chat_PeopleBrowser_2
 
 -- ---------- hooks ----------
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-        local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_11 = function(self, cfg)
+        local chat = STAGE.Lib_CreateChat_10(self, cfg)
         if chat and not chat._p54 then
                 chat._p54 = true
                 chat.Config.MaxLength = CODE_MAX
@@ -13921,6 +13072,7 @@ function Lib:CreateChat(cfg)
         end
         return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_11
 
 end
 -- ===================== end patch 5.4 =====================
@@ -13959,11 +13111,10 @@ end
 
 Lib.Hub = { Name = "Aether", Id = HubHash("Aether"), Version = "" }
 
-P.CreateWindow = Lib.CreateWindow
-function Lib:CreateWindow(cfg)
+STAGE.Lib_CreateWindow_6 = function(self, cfg)
         cfg = cfg or {}
         cfg.ChatUrl, cfg.ChannelsKey = nil, nil -- removed options
-        local win = P.CreateWindow(self, cfg)
+        local win = STAGE.Lib_CreateWindow_5(self, cfg)
         self.DefaultChatUrl = CHAT_URL
         local name = CleanName(cfg.Title)
         if name == "" then name = "Aether" end
@@ -13974,27 +13125,28 @@ function Lib:CreateWindow(cfg)
         self.Hub = { Name = name, Id = id, Version = (tostring(cfg.Version or ""):gsub("[^%w%.%-_]", "")):sub(1, 12) }
         return win
 end
+Lib.CreateWindow = STAGE.Lib_CreateWindow_6
 
 -- ---------- chat: no channel config, fixed server, hub info on every request ----------
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
+STAGE.Lib_CreateChat_12 = function(self, cfg)
         cfg = cfg or {}
         cfg.Url = CHAT_URL
         cfg.Channels = {} -- an empty list means only "Global"
-        return P.CreateChat(self, cfg)
+        return STAGE.Lib_CreateChat_11(self, cfg)
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_12
 
 function Chat:AddChannel() end
 function Lib:Channels() return self.ChatObj end
 
-P.Do = Chat._Do
-function Chat:_Do(path, query, method, body, room)
+STAGE.Chat__Do_6 = function(self, path, query, method, body, room)
         self.Config.Url = CHAT_URL
         query = query or {}
         local h = Lib.Hub
         query.hub, query.hid, query.hv = h.Name, h.Id, h.Version
-        return P.Do(self, path, query, method, body, room)
+        return STAGE.Chat__Do_5(self, path, query, method, body, room)
 end
+Chat._Do = STAGE.Chat__Do_6
 
 -- ---------- profile card: "Using <hub>" ----------
 local function HubText(hub, hid, hv)
@@ -14011,11 +13163,10 @@ local function HubText(hub, hid, hv)
         return t
 end
 
-P.ShowProfile = Chat.ShowProfile
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_2 = function(self, u)
         local before = {}
         for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-        P.ShowProfile(self, u)
+        STAGE.Chat_ShowProfile_1(self, u)
         local ok, err = pcall(function()
                 local uid = tonumber(u.uid)
                 if not uid then return end
@@ -14048,6 +13199,7 @@ function Chat:ShowProfile(u)
         end)
         if not ok then warn("[Aether] hub row: " .. tostring(err)) end
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_2
 
 end
 -- ===================== end patch 5.5 =====================
@@ -14090,11 +13242,11 @@ do
 end
 
 -- poll / rating votes are reactions, keep them out of the "recent emoji" list
-P.PushRecent = Lib.PushRecentEmoji
-function Lib:PushRecentEmoji(e)
+STAGE.Lib_PushRecentEmoji_2 = function(self, e)
     if Lib._noRecent then return end
-    return P.PushRecent(self, e)
+    return STAGE.Lib_PushRecentEmoji_1(self, e)
 end
+Lib.PushRecentEmoji = STAGE.Lib_PushRecentEmoji_2
 local function Silent(fn)
     Lib._noRecent = true
     pcall(fn)
@@ -14350,9 +13502,8 @@ function Chat:PollComposer()
 end
 
 -- ==================== 3) reactions hook: hide poll / rating chips, refresh the cards ====================
-P.RenderReactions = Chat._RenderReactions
-function Chat:_RenderReactions(item, list)
-    P.RenderReactions(self, item, list)
+STAGE.Chat__RenderReactions_2 = function(self, item, list)
+    STAGE.Chat__RenderReactions_1(self, item, list)
     pcall(function()
         local meta = self.Meta[item]
         if not meta then return end
@@ -14377,11 +13528,11 @@ function Chat:_RenderReactions(item, list)
         end
     end)
 end
+Chat._RenderReactions = STAGE.Chat__RenderReactions_2
 
-P.AddMessage = Chat.AddMessage
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_6 = function(self, msg)
     local last = self.Items[#self.Items]
-    local res = P.AddMessage(self, msg)
+    local res = STAGE.Chat_AddMessage_5(self, msg)
     local item = self.Items[#self.Items]
     local meta = item and item ~= last and self.Meta[item]
     if meta and meta.msg == msg and msg.id then
@@ -14404,11 +13555,11 @@ function Chat:AddMessage(msg)
     end
     return res
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_6
 
 -- polls can't be edited into something else
-P.MenuItems = Chat._MenuItems
-function Chat:_MenuItems(msg)
-    local groups = P.MenuItems(self, msg)
+STAGE.Chat__MenuItems_3 = function(self, msg)
+    local groups = STAGE.Chat__MenuItems_2(self, msg)
     local item = msg and msg.id and self.ByLid[msg.id]
     local meta = item and self.Meta[item]
     if meta and (meta.isPoll or ParsePoll(meta.txt)) then
@@ -14418,6 +13569,7 @@ function Chat:_MenuItems(msg)
     end
     return groups
 end
+Chat._MenuItems = STAGE.Chat__MenuItems_3
 
 -- ==================== 4) SLASH COMMANDS (DMs and group chats only) ====================
 local Cmds, CmdOrder = {}, {}
@@ -14431,7 +13583,7 @@ local function CurGroup(chat)
     chat:System("That command only works in group chats.")
     return nil
 end
-local function Plain(chat, text) return P.Send(chat, text) end
+local function Plain(chat, text) return STAGE.Chat_Send_4(chat, text) end
 
 Def("me", "/me <action>", "Send an action, like \"*waves*\".", function(c, a)
     if a == "" then c:System("Usage: /me <action>") return end
@@ -14667,15 +13819,14 @@ function Chat:_InitSlash()
     end)
 end
 
-P.Send = Chat.Send
-function Chat:Send(text)
+STAGE.Chat_Send_5 = function(self, text)
     local t = Trim(text or "")
     if t:sub(1, 6) == "[poll|" and not Private(self) then
         self:System("Polls only work in DMs and group chats.")
         return
     end
     if t:sub(1, 1) == "/" then
-        if t:sub(1, 2) == "//" then return P.Send(self, t:sub(2)) end
+        if t:sub(1, 2) == "//" then return STAGE.Chat_Send_4(self, t:sub(2)) end
         local name, args = t:match("^/(%w+)%s*(.-)%s*$")
         if name then
             name = name:lower()
@@ -14699,8 +13850,9 @@ function Chat:Send(text)
             end
         end
     end
-    return P.Send(self, text)
+    return STAGE.Chat_Send_4(self, text)
 end
+Chat.Send = STAGE.Chat_Send_5
 
 -- ==================== 5) PRESENCE CARDS (on by default) ====================
 local GameNames = {}
@@ -14816,7 +13968,7 @@ function Chat:_InitPresence()
     end)
 end
 
-function Chat:_PaintPresence()
+STAGE.Chat__PaintPresence_1 = function(self)
     local p, pi = self._pres, self._pi or {}
     if not (p and self._presBar) then return end
     self._presGame.Text = pi.game or "Loading..."
@@ -14836,6 +13988,7 @@ function Chat:_PaintPresence()
     self._presGame.Size = UDim2.new(1, w, 0, 15)
     self._presSub.Size = UDim2.new(1, w, 0, 13)
 end
+Chat._PaintPresence = STAGE.Chat__PaintPresence_1
 
 function Chat:_UpdatePresence(force)
     local bar = self._presBar
@@ -14875,9 +14028,8 @@ function Chat:_UpdatePresence(force)
 end
 
 -- the presence bar pushes pins + the message list down by its own height
-P.Relayout = Chat._Relayout
-function Chat:_Relayout()
-    P.Relayout(self)
+STAGE.Chat__Relayout_4 = function(self)
+    STAGE.Chat__Relayout_3(self)
     local pb = self._presBar
     if not pb then return end
     local sOff = self.SearchOpen and 28 or 0
@@ -14896,17 +14048,17 @@ function Chat:_Relayout()
     self.Top = self.Top + extra
     if self.NewBar then self.NewBar.Position = UDim2.new(0.5, 0, 0, self.Top + 4) end
 end
+Chat._Relayout = STAGE.Chat__Relayout_4
 
-P.SetChannel = Chat.SetChannel
-function Chat:SetChannel(i)
-    P.SetChannel(self, i)
+STAGE.Chat_SetChannel_6 = function(self, i)
+    STAGE.Chat_SetChannel_5(self, i)
     pcall(function() self:_UpdatePresence(true) end)
 end
+Chat.SetChannel = STAGE.Chat_SetChannel_6
 
 -- "PLAYING NOW" cards for online friends, under the channel list
-P.RenderSidebar = Chat._RenderSidebar
-function Chat:_RenderSidebar()
-    P.RenderSidebar(self)
+STAGE.Chat__RenderSidebar_5 = function(self)
+    STAGE.Chat__RenderSidebar_4(self)
     local sb = self._sb
     if not (sb and sb.list.Parent and sb.card.Visible) then return end
     if not Lib:LoadExtras().presence then return end
@@ -14957,11 +14109,11 @@ function Chat:_RenderSidebar()
     end)
     if not ok then warn("[Aether] presence cards: " .. tostring(err)) end
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_5
 
 -- ==================== 6) hooks + settings ====================
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_13 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_12(self, cfg)
     if chat and not chat._p55 then
         chat._p55 = true
         Lib:LoadExtras()
@@ -14974,10 +14126,10 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_13
 
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_10 = function(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_9(self, window)
     if tab and not tab._p55 then
         tab._p55 = true
         pcall(function()
@@ -15001,6 +14153,7 @@ function Lib:BuildSettingsTab(window)
     end
     return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_10
 
 end
 -- ===================== end patch 5.6 =====================
@@ -15070,7 +14223,7 @@ local function MakeBg(parent, radius)
         return img
 end
 
-function Lib:ApplyUiBg()
+STAGE.Lib_ApplyUiBg_1 = function(self)
         local w = self.MainWindow
         if not (w and w.Main and w.Main.Parent) then return end
         local sk = self.Skin
@@ -15082,8 +14235,9 @@ function Lib:ApplyUiBg()
                 w._bg.ImageTransparency = 1 - Clamp(sk.UiBgT, 0.05, 1)
         end
 end
+Lib.ApplyUiBg = STAGE.Lib_ApplyUiBg_1
 
-function Lib:ApplyChatBg()
+STAGE.Lib_ApplyChatBg_1 = function(self)
         local c = self.ChatObj
         if not (c and c.Frame and c.Frame.Parent) then return end
         local sk = self.Skin
@@ -15097,40 +14251,41 @@ function Lib:ApplyChatBg()
         c.List.BackgroundTransparency = a and 0.45 or 0
         if c._sb then c._sb.card.BackgroundTransparency = a and 0.45 or 0 end
 end
+Lib.ApplyChatBg = STAGE.Lib_ApplyChatBg_1
 
-function Lib:_BgGlass()
+STAGE.Lib__BgGlass_1 = function(self)
         if self.GlassT < 0.3 then
                 local o = self.Options.WinOpacity
                 if o then o:SetValue(40) else self:SetGlass(0.4) end
         end
 end
+Lib._BgGlass = STAGE.Lib__BgGlass_1
 
-P.Corners = Window._Corners
-function Window:_Corners(r)
-        P.Corners(self, r)
+STAGE.Window__Corners_2 = function(self, r)
+        STAGE.Window__Corners_1(self, r)
         local c = self._bg and self._bg:FindFirstChildOfClass("UICorner")
         if c then c.CornerRadius = UDim.new(0, r) end
 end
+Window._Corners = STAGE.Window__Corners_2
 
-P.ChatFs = Chat.SetFullscreen
-function Chat:SetFullscreen(s)
-        P.ChatFs(self, s)
+STAGE.Chat_SetFullscreen_2 = function(self, s)
+        STAGE.Chat_SetFullscreen_1(self, s)
         local c = self._bg and self._bg:FindFirstChildOfClass("UICorner")
         if c then c.CornerRadius = UDim.new(0, self.Full and 0 or 8) end
 end
+Chat.SetFullscreen = STAGE.Chat_SetFullscreen_2
 
-P.BuildBuiltins = Window.BuildBuiltins
-function Window:BuildBuiltins()
-        P.BuildBuiltins(self)
+STAGE.Window_BuildBuiltins_2 = function(self)
+        STAGE.Window_BuildBuiltins_1(self)
         Lib:LoadSkin()
         pcall(function() Lib:ApplyUiBg() end)
         pcall(function() Lib:ApplyChatBg() end)
 end
+Window.BuildBuiltins = STAGE.Window_BuildBuiltins_2
 
 -- ---------- panels stay open when the menu closes ----------
-P.NewPanel = Lib._NewPanel
-function Lib:_NewPanel(name, frame, startShown)
-        local p = P.NewPanel(self, name, frame, startShown)
+STAGE.Lib__NewPanel_2 = function(self, name, frame, startShown)
+        local p = STAGE.Lib__NewPanel_1(self, name, frame, startShown)
         function p:Refresh(instant)
                 local win = Lib.MainWindow
                 local hiddenByMin = self.Side and not self.Moved and win and win.Minimized
@@ -15153,6 +14308,7 @@ function Lib:_NewPanel(name, frame, startShown)
         end
         return p
 end
+Lib._NewPanel = STAGE.Lib__NewPanel_2
 
 -- ---------- mobile button hidden in fullscreen ----------
 Lib:Connect(RunService.Heartbeat, function()
@@ -15180,16 +14336,6 @@ local function EmojiOnly(t)
         return ok and n >= 1 and n <= 12
 end
 
-function Chat:_FlatFix(item)
-        if not (item and item.Parent) then return end
-        local meta = self.Meta[item]
-        if not (meta and meta.flat) then return end
-        local col = item:FindFirstChild("Col")
-        if not col then return end
-        col.Size = UDim2.new(1, -36, 0, 0)
-        local bubble = col:FindFirstChild("Bubble")
-        if bubble then bubble.Size = UDim2.new(1, 0, 0, 0) end
-end
 
 function Chat:_FlatStyle(item, msg)
         local meta = self.Meta[item]
@@ -15271,22 +14417,21 @@ for _, nm in ipairs({ "_RefitBubble", "_StyleHead", "_RenderReactions", "_ClampI
         end
 end
 
-P.PlaceRead = Chat._PlaceRead
-function Chat:_PlaceRead()
-        P.PlaceRead(self)
+STAGE.Chat__PlaceRead_2 = function(self)
+        STAGE.Chat__PlaceRead_1(self)
         if self._seenLbl and IsFlat() then self._seenLbl.TextXAlignment = LEFT end
 end
+Chat._PlaceRead = STAGE.Chat__PlaceRead_2
 
-P.ClearAll = Chat._ClearAll
-function Chat:_ClearAll()
+STAGE.Chat__ClearAll_3 = function(self)
         self._day = nil
-        return P.ClearAll(self)
+        return STAGE.Chat__ClearAll_2(self)
 end
+Chat._ClearAll = STAGE.Chat__ClearAll_3
 
-P.AddMessage = Chat.AddMessage
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_7 = function(self, msg)
         local last = self.Items[#self.Items]
-        local res = P.AddMessage(self, msg)
+        local res = STAGE.Chat_AddMessage_6(self, msg)
         local item = self.Items[#self.Items]
         local meta = item and item ~= last and self.Meta[item]
         if meta and meta.msg == msg and IsFlat() then
@@ -15299,6 +14444,7 @@ function Chat:AddMessage(msg)
         end
         return res
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_7
 
 -- Up in an empty box edits your last message, Esc cancels a reply
 function Chat:_InitDiscordKeys()
@@ -15319,9 +14465,8 @@ function Chat:_InitDiscordKeys()
         end)
 end
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-        local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_14 = function(self, cfg)
+        local chat = STAGE.Lib_CreateChat_13(self, cfg)
         if chat and not chat._p57 then
                 chat._p57 = true
                 Lib:LoadSkin()
@@ -15330,11 +14475,11 @@ function Lib:CreateChat(cfg)
         end
         return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_14
 
 -- ---------- settings ----------
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-        local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_11 = function(self, window)
+        local tab = STAGE.Lib_BuildSettingsTab_10(self, window)
         if tab and not tab._p57 then
                 tab._p57 = true
                 pcall(function()
@@ -15394,6 +14539,7 @@ function Lib:BuildSettingsTab(window)
         end
         return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_11
 
 end
 -- ===================== end patch 5.7 =====================
@@ -15404,9 +14550,8 @@ local P = {}
 Lib.Version = "5.8.0"
 
 -- ---------- 1) code block at the start of a message ----------
-P.RenderSegments = Chat._RenderSegments
-function Chat:_RenderSegments(item, meta)
-        P.RenderSegments(self, item, meta)
+STAGE.Chat__RenderSegments_2 = function(self, item, meta)
+        STAGE.Chat__RenderSegments_1(self, item, meta)
         if meta.isCard then return end
         local ok, err = pcall(function()
                 local txt = tostring(meta.txt or "")
@@ -15429,6 +14574,7 @@ function Chat:_RenderSegments(item, meta)
         end)
         if not ok then warn("[Aether] leading code block: " .. tostring(err)) end
 end
+Chat._RenderSegments = STAGE.Chat__RenderSegments_2
 
 -- ---------- 2) watermark hidden in the main UI's fullscreen ----------
 Lib:Connect(RunService.Heartbeat, function()
@@ -15534,16 +14680,15 @@ function Chat:_GroupHeader()
     label.Size = UDim2.new(1, -(56 + 26), 1, 0)
 end
 
-P.RefreshChannel = Chat._RefreshChannel
-function Chat:_RefreshChannel()
-    P.RefreshChannel(self)
+STAGE.Chat__RefreshChannel_5 = function(self)
+    STAGE.Chat__RefreshChannel_4(self)
     pcall(function() self:_GroupHeader() end)
 end
+Chat._RefreshChannel = STAGE.Chat__RefreshChannel_5
 
 -- ---------- channel sidebar ----------
-P.RenderSidebar = Chat._RenderSidebar
-function Chat:_RenderSidebar()
-    P.RenderSidebar(self)
+STAGE.Chat__RenderSidebar_6 = function(self)
+    STAGE.Chat__RenderSidebar_5(self)
     local sb = self._sb
     if not (sb and sb.list.Parent and sb.card.Visible) then return end
     local ok, err = pcall(function()
@@ -15580,13 +14725,13 @@ function Chat:_RenderSidebar()
     end)
     if not ok then warn("[Aether] group collage (sidebar): " .. tostring(err)) end
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_6
 
 -- ---------- chevron menu header ----------
-P.PopMenu = Chat._PopMenu
-function Chat:_PopMenu(spec, anchor)
+STAGE.Chat__PopMenu_3 = function(self, spec, anchor)
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.PopMenu(self, spec, anchor)
+    STAGE.Chat__PopMenu_2(self, spec, anchor)
     if not (spec and spec.Group) then return end
     pcall(function()
         if Lib:LoadGroupIcons()[tostring(spec.Group.gid)] then return end
@@ -15608,6 +14753,7 @@ function Chat:_PopMenu(spec, anchor)
         col.Position = UDim2.fromOffset(2, 2)
     end)
 end
+Chat._PopMenu = STAGE.Chat__PopMenu_3
 
 -- ---------- keybind list: never visible while a fullscreen view is open ----------
 local BIND = "AetherHideKeybinds"
@@ -16005,70 +15151,21 @@ function P.SendTo(self, t, text, data, comment)
     return true
 end
 
-function Chat:_ForwardRun(src, chosen, comment)
-    local msg = src.msg
-    local who, where, body = P.Parse(msg.text)
-    if not who then
-        -- the source channel is only named for public channels, never for DMs or group chats
-        who = P.Author(msg)
-        where = (src.ch and not src.ch.kind) and ("#" .. tostring(src.ch.name or "")) or ""
-        body = tostring(msg.text or "")
-    end
-    local cap = math.max(tonumber(self.Config.MaxLength) or 200, 200)
-    local text = P.Build(who, where, body, cap)
-    comment = comment:sub(1, cap)
-    local img = type(msg.image) == "table" and msg.image or nil
-    Lib:Notify({ Title = "Forward", Text = "Forwarding to " .. #chosen .. (#chosen == 1 and " chat..." or " chats..."), Type = "info", Duration = 2 })
-    task.spawn(function()
-        local data
-        if img then
-            local d = Decode(self:_Do("/img", { id = img.id }, nil, nil, src.room))
-            data = d and d.ok and d.data or nil
-            if not data then
-                Lib:Notify({ Title = "Forward", Text = (d and d.error) or "Couldn't read that image. It may have expired.", Type = "error" })
-                return
-            end
-        end
-        local good, bad, firstErr = {}, {}, nil
-        for i, t in ipairs(chosen) do
-            local ok, err = P.SendTo(self, t, text, data, comment)
-            if ok then
-                good[#good + 1] = P.Label(t)
-                if t.room == self.Room then
-                    self.Stick = true
-                    self:_PollOnce()
-                end
-            else
-                bad[#bad + 1] = P.Label(t)
-                firstErr = firstErr or err
-            end
-            if i < #chosen then task.wait(0.8) end
-        end
-        self.LastSend = os.clock()
-        if #good > 0 then
-            Lib:Notify({ Title = "Forwarded", Text = "Sent to " .. table.concat(good, ", ") .. ".", Type = "success", Duration = 3 })
-        end
-        if #bad > 0 then
-            Lib:Notify({ Title = "Forward", Text = "Couldn't send to " .. table.concat(bad, ", ") .. ": " .. tostring(firstErr), Type = "error", Duration = 5 })
-        end
-    end)
-end
 
 -- ---------- "↪ Forwarded from ..." label above the forwarded text ----------
-P.Rich = Chat._Rich
-function Chat:_Rich(text, meta)
+STAGE.Chat__Rich_3 = function(self, text, meta)
     local who, where, rest = P.Parse(text)
-    if not who then return P.Rich(self, text, meta) end
+    if not who then return STAGE.Chat__Rich_2(self, text, meta) end
     local head = "<font color='#" .. Hex("Dim") .. "' size='11'><i>↪ Forwarded from <b>" .. RichEsc(who) .. "</b>"
         .. (where ~= "" and (" · " .. RichEsc(where)) or "") .. "</i></font>"
     if rest == "" then return head end
-    return head .. "\n" .. P.Rich(self, rest, meta)
+    return head .. "\n" .. STAGE.Chat__Rich_2(self, rest, meta)
 end
+Chat._Rich = STAGE.Chat__Rich_3
 
 -- ---------- menu: Forward (under Reply); forwarded messages can't be edited and copy/reply use the original text ----------
-P.MenuItems = Chat._MenuItems
-function Chat:_MenuItems(msg)
-    local groups = P.MenuItems(self, msg)
+STAGE.Chat__MenuItems_4 = function(self, msg)
+    local groups = STAGE.Chat__MenuItems_3(self, msg)
     if type(groups) ~= "table" or type(msg) ~= "table" then return groups end
     if P.Can(msg) and type(groups[1]) == "table" then
         local pos = #groups[1] + 1
@@ -16096,6 +15193,7 @@ function Chat:_MenuItems(msg)
     end
     return groups
 end
+Chat._MenuItems = STAGE.Chat__MenuItems_4
 
 end
 -- ===================== end patch 6.0 =====================
@@ -16117,11 +15215,11 @@ local function Parse(txt)
 end
 
 -- the text body never contains the header line any more
-P.Rich = Chat._Rich
-function Chat:_Rich(text, meta)
+STAGE.Chat__Rich_4 = function(self, text, meta)
     local who, _, rest = Parse(text)
-    return P.Rich(self, who and rest or text, meta)
+    return STAGE.Chat__Rich_3(self, who and rest or text, meta)
 end
+Chat._Rich = STAGE.Chat__Rich_4
 
 function Chat:_FwdStyle(item, meta, who, where, rest)
     local col = item:FindFirstChild("Col")
@@ -16167,10 +15265,9 @@ function Chat:_FwdStyle(item, meta, who, where, rest)
     task.defer(Fit)
 end
 
-P.AddMessage = Chat.AddMessage
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_8 = function(self, msg)
     local last = self.Items[#self.Items]
-    local res = P.AddMessage(self, msg)
+    local res = STAGE.Chat_AddMessage_7(self, msg)
     local item = self.Items[#self.Items]
     local meta = item and item ~= last and self.Meta[item]
     if meta and meta.msg == msg and not meta.isCard then
@@ -16185,10 +15282,10 @@ function Chat:AddMessage(msg)
     end
     return res
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_8
 
 -- searching highlights only the real text, not the header line
-P.ApplySearch = Chat.ApplySearch
-function Chat:ApplySearch(keep)
+STAGE.Chat_ApplySearch_3 = function(self, keep)
     local tmp = {}
     for _, it in ipairs(self.Items) do
         local m = self.Meta[it]
@@ -16197,10 +15294,11 @@ function Chat:ApplySearch(keep)
             if rest then m.s1 = rest tmp[#tmp + 1] = m end
         end
     end
-    local ok, err = pcall(P.ApplySearch, self, keep)
+    local ok, err = pcall(STAGE.Chat_ApplySearch_2, self, keep)
     for _, m in ipairs(tmp) do m.s1 = nil end
     if not ok then warn("[Aether] search: " .. tostring(err)) end
 end
+Chat.ApplySearch = STAGE.Chat_ApplySearch_3
 
 end
 -- ===================== end patch 6.1 =====================
@@ -16419,7 +15517,7 @@ function Chat:_UpdateDiscordNav()
     n.pinCount.Text = p > 0 and tostring(p) or ""
 end
 
-function Chat:_UpdateUserPanel()
+STAGE.Chat__UpdateUserPanel_1 = function(self)
     local u = self._up
     if not (u and u.name.Parent) then return end
     local nm = Lib:LoadChatName()
@@ -16437,12 +15535,13 @@ function Chat:_UpdateUserPanel()
         u.dot.BackgroundColor3 = Lib.Theme.Bad
     end
 end
+Chat._UpdateUserPanel = STAGE.Chat__UpdateUserPanel_1
 
-P.SetStatus = Chat.SetStatus
-function Chat:SetStatus(state, text)
-    P.SetStatus(self, state, text)
+STAGE.Chat_SetStatus_2 = function(self, state, text)
+    STAGE.Chat_SetStatus_1(self, state, text)
     pcall(function() self:_UpdateUserPanel() end)
 end
+Chat.SetStatus = STAGE.Chat_SetStatus_2
 
 function Chat:_InitDiscordSidebar()
     local sb = self._sb
@@ -16587,9 +15686,8 @@ function Chat:_DiscordRows()
     end
 end
 
-P.RenderSidebar = Chat._RenderSidebar
-function Chat:_RenderSidebar()
-    P.RenderSidebar(self)
+STAGE.Chat__RenderSidebar_7 = function(self)
+    STAGE.Chat__RenderSidebar_6(self)
     local sb = self._sb
     if not (sb and sb.list.Parent and sb.card.Visible) then return end
     local ok, err = pcall(function() self:_DiscordRows() end)
@@ -16597,22 +15695,22 @@ function Chat:_RenderSidebar()
     pcall(function() self:_UpdateDiscordNav() end)
     pcall(function() self:_UpdateUserPanel() end)
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_7
 
 -- Compact layout has no sidebar, so the chevron menu gets the entry
-P.PopMenu = Chat._PopMenu
-function Chat:_PopMenu(spec, anchor)
+STAGE.Chat__PopMenu_4 = function(self, spec, anchor)
     if anchor ~= nil and anchor == self.ChBtn and spec.Name ~= "Notifications" and not self.Wide and spec.Sections and spec.Sections[2] then
         table.insert(spec.Sections[2], 1, { Text = "Find or Start a Chat", Icon = "search", Hint = "Ctrl K", Cb = function() self:QuickSwitcher() end })
     end
-    return P.PopMenu(self, spec, anchor)
+    return STAGE.Chat__PopMenu_3(self, spec, anchor)
 end
+Chat._PopMenu = STAGE.Chat__PopMenu_4
 
 -- ==================== 4) profile card: banner, big avatar, status dot ====================
-P.ShowProfile = Chat.ShowProfile
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_3 = function(self, u)
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowProfile(self, u)
+    STAGE.Chat_ShowProfile_2(self, u)
     local ok, err = pcall(function()
         local uid = tonumber(u.uid)
         if not uid then return end
@@ -16684,11 +15782,11 @@ function Chat:ShowProfile(u)
     end)
     if not ok then warn("[Aether] profile banner: " .. tostring(err)) end
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_3
 
 -- ==================== 5) hooks ====================
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_15 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_14(self, cfg)
     if chat and not chat._p62 then
         chat._p62 = true
         local ok, err = pcall(function() chat:_InitDiscordSidebar() end)
@@ -16696,6 +15794,7 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_15
 
 Lib:Connect(UIS.InputBegan, function(i)
     if i.KeyCode ~= Enum.KeyCode.K then return end
@@ -16725,21 +15824,6 @@ do
         end
         return nil
     end
-    function Lib:LoadArt()
-        if loaded then return self.Art end
-        loaded = true
-        if FsOk() then
-            pcall(function()
-                local p = Path()
-                if not isfile(p) then return end
-                local d = HttpService:JSONDecode(readfile(p))
-                if type(d) ~= "table" then return end
-                self.Art.pfp = Clean(d.pfp)
-                self.Art.banner = Clean(d.banner)
-            end)
-        end
-        return self.Art
-    end
     function Lib:SaveArt()
         if not FsOk() then return end
         tick = tick + 1
@@ -16754,7 +15838,7 @@ do
     end
 end
 
-function Lib:SetArt(kind, entry)
+STAGE.Lib_SetArt_1 = function(self, kind, entry)
     local a = self:LoadArt()
     a[kind] = entry
     self:SaveArt()
@@ -16771,16 +15855,12 @@ function Lib:SetArt(kind, entry)
         end)
     end)
 end
+Lib.SetArt = STAGE.Lib_SetArt_1
 
 -- resolves { asset = ... } or { id = ... } to something an ImageLabel can show
-function Chat:_ArtImage(entry, cb)
-    if not entry then return end
-    if entry.asset then cb(entry.asset) return end
-    self:_IconAsset(entry, self.Room, cb)
-end
 
 -- ==================== 2) picking art (image search / asset id / reset) ====================
-function Chat:ChooseArt(kind, anchor, after)
+STAGE.Chat_ChooseArt_1 = function(self, kind, anchor, after)
     local label = kind == "pfp" and "profile picture" or "banner"
     local items = {
         { Text = "Search images...", Callback = function()
@@ -16806,21 +15886,21 @@ function Chat:ChooseArt(kind, anchor, after)
     end
     self:Menu(items, anchor)
 end
+Chat.ChooseArt = STAGE.Chat_ChooseArt_1
 
-P.PickSearch = Chat.PickSearch
-function Chat:PickSearch()
+STAGE.Chat_PickSearch_3 = function(self)
     local pk = self._artPick
     if pk and pk.started then self._artPick = nil end -- a stale pick from a cancelled search
     if self._artPick then self._artPick.started = true end
-    return P.PickSearch(self)
+    return STAGE.Chat_PickSearch_2(self)
 end
+Chat.PickSearch = STAGE.Chat_PickSearch_3
 
-P.ShowResults = Chat.ShowResults
-function Chat:ShowResults(q)
+STAGE.Chat_ShowResults_5 = function(self, q)
     local pk = self._artPick
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowResults(self, q)
+    STAGE.Chat_ShowResults_4(self, q)
     if not pk then return end
     pk.shown = true
     for _, c in ipairs(Lib.Overlay:GetChildren()) do
@@ -16831,9 +15911,9 @@ function Chat:ShowResults(q)
         end
     end
 end
+Chat.ShowResults = STAGE.Chat_ShowResults_5
 
-P.SendImage = Chat.SendImage
-function Chat:SendImage(payload)
+STAGE.Chat_SendImage_3 = function(self, payload)
     local pk = self._artPick
     if pk then
         self._artPick = nil
@@ -16842,10 +15922,11 @@ function Chat:SendImage(payload)
             return
         end
     end
-    return P.SendImage(self, payload)
+    return STAGE.Chat_SendImage_2(self, payload)
 end
+Chat.SendImage = STAGE.Chat_SendImage_3
 
-function Chat:_SetArt(pk, payload)
+STAGE.Chat__SetArt_1 = function(self, pk, payload)
     Lib:Notify({ Title = "Profile", Text = "Uploading...", Type = "info", Duration = 2 })
     task.spawn(function()
         local d = Decode(self:_Do("/upload", nil, "POST", HttpService:JSONEncode(payload)))
@@ -16858,11 +15939,11 @@ function Chat:_SetArt(pk, payload)
         if pk.after then Safe(pk.after) end
     end)
 end
+Chat._SetArt = STAGE.Chat__SetArt_1
 
 -- ==================== 3) sidebar user panel shows your picture ====================
-P.UpdateUserPanel = Chat._UpdateUserPanel
-function Chat:_UpdateUserPanel()
-    P.UpdateUserPanel(self)
+STAGE.Chat__UpdateUserPanel_2 = function(self)
+    STAGE.Chat__UpdateUserPanel_1(self)
     pcall(function()
         local u = self._up
         if not (u and u.name.Parent) then return end
@@ -16880,13 +15961,13 @@ function Chat:_UpdateUserPanel()
         end
     end)
 end
+Chat._UpdateUserPanel = STAGE.Chat__UpdateUserPanel_2
 
 -- ==================== 4) profile card: headshot fix, custom art, Edit Profile ====================
-P.ShowProfile = Chat.ShowProfile
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_4 = function(self, u)
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowProfile(self, u)
+    STAGE.Chat_ShowProfile_3(self, u)
     local ok, err = pcall(function()
         local uid = tonumber(u.uid)
         if not uid then return end
@@ -16978,9 +16059,10 @@ function Chat:ShowProfile(u)
     end)
     if not ok then warn("[Aether] profile art: " .. tostring(err)) end
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_4
 
 -- ==================== 5) the User Settings screen ====================
-function Chat:_ProfilePreview(parent, order)
+STAGE.Chat__ProfilePreview_1 = function(self, parent, order)
     local art = Lib:LoadArt()
     local card = New("Frame", { Name = "Preview", Size = UDim2.new(1, 0, 0, 150), LayoutOrder = order, BackgroundTransparency = 0,
         Theme = { BackgroundColor3 = "Card" }, Parent = parent })
@@ -17005,8 +16087,9 @@ function Chat:_ProfilePreview(parent, order)
         TextTruncate = Enum.TextTruncate.AtEnd, Theme = { TextColor3 = "Dim" }, Parent = card })
     return card
 end
+Chat._ProfilePreview = STAGE.Chat__ProfilePreview_1
 
-function Chat:OpenSettings(page)
+STAGE.Chat_OpenSettings_1 = function(self, page)
     if self._set and self._set.Parent then self._set:Destroy() end
     local chat = self
     -- lives in Lib.Gui at a very high ZIndex: above the window and above fullscreen chat, below menus / dialogs
@@ -17330,6 +16413,7 @@ function Chat:OpenSettings(page)
     end
     Show(page or "account")
 end
+Chat.OpenSettings = STAGE.Chat_OpenSettings_1
 
 -- ==================== 6) wire it in ====================
 function Chat:_InitSettings()
@@ -17346,17 +16430,16 @@ function Chat:_InitSettings()
     self:_UpdateUserPanel()
 end
 
-P.PopMenu = Chat._PopMenu
-function Chat:_PopMenu(spec, anchor)
+STAGE.Chat__PopMenu_5 = function(self, spec, anchor)
     if anchor ~= nil and anchor == self.ChBtn and spec.Name ~= "Notifications" and spec.Sections and spec.Sections[2] then
         table.insert(spec.Sections[2], { Text = "User Settings", Icon = "settings", Cb = function() self:OpenSettings() end })
     end
-    return P.PopMenu(self, spec, anchor)
+    return STAGE.Chat__PopMenu_4(self, spec, anchor)
 end
+Chat._PopMenu = STAGE.Chat__PopMenu_5
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_16 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_15(self, cfg)
     if chat and not chat._p63 then
         chat._p63 = true
         Lib:LoadArt()
@@ -17365,6 +16448,7 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_16
 
 end
 -- ===================== end patch 6.3 =====================
@@ -17406,12 +16490,12 @@ do
 end
 
 -- tell the relay too (it just ignores the parameter if it doesn't use it)
-P.Do = Chat._Do
-function Chat:_Do(path, query, method, body, room)
+STAGE.Chat__Do_7 = function(self, path, query, method, body, room)
     query = query or {}
     query.since = tostring(Lib:GetSince())
-    return P.Do(self, path, query, method, body, room)
+    return STAGE.Chat__Do_6(self, path, query, method, body, room)
 end
+Chat._Do = STAGE.Chat__Do_7
 
 -- ==================== 2) game thumbnails ====================
 do
@@ -17455,9 +16539,8 @@ local function Thumb(parent, size, pos, place, z, anchor)
 end
 
 -- the "Playing" bar under a DM header
-P.PaintPresence = Chat._PaintPresence
-function Chat:_PaintPresence()
-    P.PaintPresence(self)
+STAGE.Chat__PaintPresence_2 = function(self)
+    STAGE.Chat__PaintPresence_1(self)
     pcall(function()
         local bar, p = self._presBar, self._pres
         if not (bar and p) then return end
@@ -17486,11 +16569,11 @@ function Chat:_PaintPresence()
         end
     end)
 end
+Chat._PaintPresence = STAGE.Chat__PaintPresence_2
 
 -- the "Playing now" cards in the sidebar
-P.RenderSidebar = Chat._RenderSidebar
-function Chat:_RenderSidebar()
-    P.RenderSidebar(self)
+STAGE.Chat__RenderSidebar_8 = function(self)
+    STAGE.Chat__RenderSidebar_7(self)
     local sb = self._sb
     if not (sb and sb.list.Parent and sb.card.Visible) then return end
     local ok, err = pcall(function()
@@ -17520,11 +16603,11 @@ function Chat:_RenderSidebar()
     end)
     if not ok then warn("[Aether] presence thumbnails: " .. tostring(err)) end
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_8
 
 -- Join Me cards in chat
-P.BuildJoinCard = Chat._BuildJoinCard
-function Chat:_BuildJoinCard(item, meta, msg, c)
-    P.BuildJoinCard(self, item, meta, msg, c)
+STAGE.Chat__BuildJoinCard_2 = function(self, item, meta, msg, c)
+    STAGE.Chat__BuildJoinCard_1(self, item, meta, msg, c)
     pcall(function()
         local col = item:FindFirstChild("Col")
         local bubble = col and col:FindFirstChild("Bubble")
@@ -17538,13 +16621,13 @@ function Chat:_BuildJoinCard(item, meta, msg, c)
         end
     end)
 end
+Chat._BuildJoinCard = STAGE.Chat__BuildJoinCard_2
 
 -- ==================== 3) profile card: Roblox joined + Member since ====================
-P.ShowProfile = Chat.ShowProfile
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_5 = function(self, u)
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowProfile(self, u)
+    STAGE.Chat_ShowProfile_4(self, u)
     local ok, err = pcall(function()
         local uid = tonumber(u.uid)
         if not uid then return end
@@ -17583,9 +16666,10 @@ function Chat:ShowProfile(u)
     end)
     if not ok then warn("[Aether] member since: " .. tostring(err)) end
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_5
 
 -- ==================== 4) User Settings screen (replaces 6.3's) ====================
-function Chat:OpenSettings(page)
+STAGE.Chat_OpenSettings_2 = function(self, page)
     if self._set and self._set.Parent then self._set:Destroy() end
     local chat = self
     local root = Sink(New("Frame", { Name = "UserSettings", Size = UDim2.fromScale(1, 1), ZIndex = 500, Theme = { BackgroundColor3 = "Bg" }, Parent = Lib.Gui }))
@@ -17992,6 +17076,7 @@ function Chat:OpenSettings(page)
     if page == "appearance" then page = "chat" end
     Show(page or "account")
 end
+Chat.OpenSettings = STAGE.Chat_OpenSettings_2
 
 -- ==================== 5) main menu: chat settings removed, avatar, accents ====================
 function Lib:_RefreshMainAvatar()
@@ -18011,43 +17096,15 @@ function Lib:_RefreshMainAvatar()
     end
 end
 
-P.SetArt = Lib.SetArt
-function Lib:SetArt(kind, entry)
-    P.SetArt(self, kind, entry)
+STAGE.Lib_SetArt_2 = function(self, kind, entry)
+    STAGE.Lib_SetArt_1(self, kind, entry)
     if kind == "pfp" then pcall(function() self:_RefreshMainAvatar() end) end
 end
+Lib.SetArt = STAGE.Lib_SetArt_2
 
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
-    if tab and not tab._p64 then
-        tab._p64 = true
-        pcall(function()
-            for _, sub in ipairs(tab.Subs) do
-                for _, gb in ipairs(sub.Groupboxes) do
-                    if gb.Name == "Chat" or gb.Name == "Chat name style" then
-                        gb:SetVisible(false)
-                        gb.Entries = {}
-                    end
-                end
-            end
-            local t = Lib.Toggles.ShareServer
-            if t and t.Row then
-                t.Row.Visible = false
-                for _, sub in ipairs(tab.Subs) do
-                    for _, gb in ipairs(sub.Groupboxes) do
-                        for i = #gb.Entries, 1, -1 do if gb.Entries[i].obj == t then table.remove(gb.Entries, i) end end
-                    end
-                end
-            end
-        end)
-    end
-    return tab
-end
 
-P.AddGroupbox = SubTab.AddGroupbox
-function SubTab:AddGroupbox(name, side, opts)
-    local box = P.AddGroupbox(self, name, side, opts)
+STAGE.SubTab_AddGroupbox_3 = function(self, name, side, opts)
+    local box = STAGE.SubTab_AddGroupbox_2(self, name, side, opts)
     pcall(function()
         local head = box.Frame:FindFirstChild("Head")
         if head then
@@ -18058,10 +17115,10 @@ function SubTab:AddGroupbox(name, side, opts)
     end)
     return box
 end
+SubTab.AddGroupbox = STAGE.SubTab_AddGroupbox_3
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_17 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_16(self, cfg)
     if chat and not chat._p64 then
         chat._p64 = true
         Lib:GetSince() -- records the first run
@@ -18069,6 +17126,7 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_17
 
 end
 -- ===================== end patch 6.4 =====================
@@ -18121,7 +17179,7 @@ local function Lock(av)
     end)
 end
 
-function Chat:_ApplyMyArt(item)
+STAGE.Chat__ApplyMyArt_1 = function(self, item)
     local av = item and item:FindFirstChild("Avatar")
     if not (av and av:IsA("ImageButton")) or not av.Active then return end -- only the first message of a group shows an avatar
     local e = Lib:LoadArt().pfp
@@ -18136,21 +17194,21 @@ function Chat:_ApplyMyArt(item)
         GetAvatar(LocalPlayer.UserId, function(u) if av.Parent then av.Image = u end end)
     end
 end
+Chat._ApplyMyArt = STAGE.Chat__ApplyMyArt_1
 
-P.AddMessage = Chat.AddMessage
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_9 = function(self, msg)
     local last = self.Items[#self.Items]
-    local res = P.AddMessage(self, msg)
+    local res = STAGE.Chat_AddMessage_8(self, msg)
     local item = self.Items[#self.Items]
     if item and item ~= last and type(msg) == "table" and tostring(msg.uid) == tostring(LocalPlayer.UserId) then
         pcall(self._ApplyMyArt, self, item)
     end
     return res
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_9
 
-P.SetArt = Lib.SetArt
-function Lib:SetArt(kind, entry)
-    P.SetArt(self, kind, entry)
+STAGE.Lib_SetArt_3 = function(self, kind, entry)
+    STAGE.Lib_SetArt_2(self, kind, entry)
     local c = self.ChatObj
     if kind == "pfp" and c then
         for _, it in ipairs(c.Items) do
@@ -18158,9 +17216,10 @@ function Lib:SetArt(kind, entry)
         end
     end
 end
+Lib.SetArt = STAGE.Lib_SetArt_3
 
 -- ==================== 2) picture / banner menu: search, asset id, reset ====================
-function Chat:ChooseArt(kind, anchor, after)
+STAGE.Chat_ChooseArt_2 = function(self, kind, anchor, after)
     local label = kind == "pfp" and "profile picture" or "banner"
     local items = {
         { Text = "Search images...", Callback = function()
@@ -18189,6 +17248,7 @@ function Chat:ChooseArt(kind, anchor, after)
     end
     self:Menu(items, anchor)
 end
+Chat.ChooseArt = STAGE.Chat_ChooseArt_2
 
 -- ==================== 3) backgrounds: search + asset id ====================
 local function Resolve(s, cb)
@@ -18215,7 +17275,7 @@ local function BgLabel(frame, radius)
     return img
 end
 
-function Lib:ApplyUiBg()
+STAGE.Lib_ApplyUiBg_2 = function(self)
     local w = self.MainWindow
     if not (w and w.Main and w.Main.Parent) then return end
     local sk = self.Skin
@@ -18226,8 +17286,9 @@ function Lib:ApplyUiBg()
         img.ImageTransparency = 1 - Clamp(sk.UiBgT, 0.05, 1)
     end)
 end
+Lib.ApplyUiBg = STAGE.Lib_ApplyUiBg_2
 
-function Lib:ApplyChatBg()
+STAGE.Lib_ApplyChatBg_2 = function(self)
     local c = self.ChatObj
     if not (c and c.Frame and c.Frame.Parent) then return end
     local sk = self.Skin
@@ -18241,6 +17302,7 @@ function Lib:ApplyChatBg()
     c.List.BackgroundTransparency = on and 0.45 or 0
     if c._sb then c._sb.card.BackgroundTransparency = on and 0.45 or 0 end
 end
+Lib.ApplyChatBg = STAGE.Lib_ApplyChatBg_2
 
 function Lib:SetBg(target, value)
     local sk = self:LoadSkin()
@@ -18280,21 +17342,8 @@ function Chat:_FetchBg(payload, cb)
     end)
 end
 
-function Chat:BgSearch(target, after)
-    if not (FsOk() and (getcustomasset or getsynasset)) then
-        Lib:Notify({ Title = "Background", Text = "Your executor can't load image files. Use an asset id instead.", Type = "warn", Duration = 5 })
-        return
-    end
-    if not (self.Alive and self.Request) then
-        Lib:Notify({ Title = "Background", Text = "Image search needs the chat to be connected.", Type = "warn", Duration = 4 })
-        return
-    end
-    self._bgPick = { target = target, after = after, shown = false }
-    Lib:Notify({ Title = "Background", Text = "Search for a picture, then tap it to use it.", Type = "info", Duration = 4 })
-    self:PickSearch()
-end
 
-function Chat:ChooseBg(target, anchor, after)
+STAGE.Chat_ChooseBg_1 = function(self, target, anchor, after)
     local title = target == "chat" and "Chat" or "Menu"
     local items = {
         { Text = "Search images...", Callback = function() self:BgSearch(target, after) end },
@@ -18319,22 +17368,22 @@ function Chat:ChooseBg(target, anchor, after)
     end
     self:Menu(items, anchor)
 end
+Chat.ChooseBg = STAGE.Chat_ChooseBg_1
 
 -- same "pick one from the search window" trick the profile art uses
-P.PickSearch = Chat.PickSearch
-function Chat:PickSearch()
+STAGE.Chat_PickSearch_4 = function(self)
     local pk = self._bgPick
     if pk and pk.started then self._bgPick = nil end -- stale pick from a cancelled search
     if self._bgPick then self._bgPick.started = true end
-    return P.PickSearch(self)
+    return STAGE.Chat_PickSearch_3(self)
 end
+Chat.PickSearch = STAGE.Chat_PickSearch_4
 
-P.ShowResults = Chat.ShowResults
-function Chat:ShowResults(q)
+STAGE.Chat_ShowResults_6 = function(self, q)
     local pk = self._bgPick
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowResults(self, q)
+    STAGE.Chat_ShowResults_5(self, q)
     if not pk then return end
     pk.shown = true
     for _, c in ipairs(Lib.Overlay:GetChildren()) do
@@ -18345,9 +17394,9 @@ function Chat:ShowResults(q)
         end
     end
 end
+Chat.ShowResults = STAGE.Chat_ShowResults_6
 
-P.SendImage = Chat.SendImage
-function Chat:SendImage(payload)
+STAGE.Chat_SendImage_4 = function(self, payload)
     local pk = self._bgPick
     if pk then
         self._bgPick = nil
@@ -18365,8 +17414,9 @@ function Chat:SendImage(payload)
             return
         end
     end
-    return P.SendImage(self, payload)
+    return STAGE.Chat_SendImage_3(self, payload)
 end
+Chat.SendImage = STAGE.Chat_SendImage_4
 
 -- ==================== 4) User Settings: use the new menus on Change ====================
 local Targets = { ["Profile picture"] = "pfp", ["Banner"] = "banner", ["Chat background"] = "chat" }
@@ -18398,22 +17448,21 @@ function Chat:_PatchSettingsButtons(root)
     end)
 end
 
-P.OpenSettings = Chat.OpenSettings
-function Chat:OpenSettings(page)
-    P.OpenSettings(self, page)
+STAGE.Chat_OpenSettings_3 = function(self, page)
+    STAGE.Chat_OpenSettings_2(self, page)
     local root = self._set
     if root and root.Parent and not root:GetAttribute("p65") then
         root:SetAttribute("p65", true)
         pcall(self._PatchSettingsButtons, self, root)
     end
 end
+Chat.OpenSettings = STAGE.Chat_OpenSettings_3
 
 -- ==================== 5) avatar no longer hidden behind the banner ====================
-P.ShowProfile = Chat.ShowProfile
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_6 = function(self, u)
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowProfile(self, u)
+    STAGE.Chat_ShowProfile_5(self, u)
     pcall(function()
         local dim
         for _, c in ipairs(Lib.Overlay:GetChildren()) do
@@ -18429,10 +17478,10 @@ function Chat:ShowProfile(u)
         end
     end)
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_6
 
-P.ProfilePreview = Chat._ProfilePreview
-function Chat:_ProfilePreview(parent, order)
-    local card = P.ProfilePreview(self, parent, order)
+STAGE.Chat__ProfilePreview_2 = function(self, parent, order)
+    local card = STAGE.Chat__ProfilePreview_1(self, parent, order)
     pcall(function()
         for _, c in ipairs(card:GetChildren()) do
             if c:IsA("ImageLabel") and c.Size == UDim2.fromOffset(76, 76) then c.ZIndex = 10
@@ -18441,11 +17490,11 @@ function Chat:_ProfilePreview(parent, order)
     end)
     return card
 end
+Chat._ProfilePreview = STAGE.Chat__ProfilePreview_2
 
 -- ==================== 6) hub menu: search button for the menu background ====================
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_12 = function(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_11(self, window)
     if tab and not tab._p65 then
         tab._p65 = true
         pcall(function()
@@ -18464,6 +17513,7 @@ function Lib:BuildSettingsTab(window)
     end
     return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_12
 
 end
 -- ===================== end patch 6.5 =====================
@@ -18512,17 +17562,17 @@ local function SavePre()
 end
 
 -- remember what the transparency was before the background raised it
-P.BgGlass = Lib._BgGlass
-function Lib:_BgGlass()
+STAGE.Lib__BgGlass_2 = function(self)
     LoadPre()
     local raising = self.GlassT < 0.3
     if raising and preGlass == nil then preGlass = self.GlassT end
-    P.BgGlass(self)
+    STAGE.Lib__BgGlass_1(self)
     if raising then
         autoGlass = self.GlassT
         SavePre()
     end
 end
+Lib._BgGlass = STAGE.Lib__BgGlass_2
 
 local function RestoreGlass()
     LoadPre()
@@ -18536,17 +17586,16 @@ local function RestoreGlass()
     if o then o:SetValue(math.floor(want * 100 + 0.5)) else Lib:SetGlass(want) end
 end
 
-P.ApplyUiBg = Lib.ApplyUiBg
-function Lib:ApplyUiBg()
-    P.ApplyUiBg(self)
+STAGE.Lib_ApplyUiBg_3 = function(self)
+    STAGE.Lib_ApplyUiBg_2(self)
     local w = self.MainWindow
     local on = w and w._bg and w._bg.Parent and w._bg.Visible
     if not on then RestoreGlass() end
 end
+Lib.ApplyUiBg = STAGE.Lib_ApplyUiBg_3
 
-P.ApplyChatBg = Lib.ApplyChatBg
-function Lib:ApplyChatBg()
-    P.ApplyChatBg(self)
+STAGE.Lib_ApplyChatBg_3 = function(self)
+    STAGE.Lib_ApplyChatBg_2(self)
     local c = self.ChatObj
     if c and c._bg and not c._bg.Visible then
         pcall(function()
@@ -18556,6 +17605,7 @@ function Lib:ApplyChatBg()
         end)
     end
 end
+Lib.ApplyChatBg = STAGE.Lib_ApplyChatBg_3
 
 -- ==================== 2) mutual friends + mutual groups on profile cards ====================
 local MF = { mine = nil, mineAt = 0, cache = {}, busy = {} }
@@ -18618,11 +17668,10 @@ function Chat:_MutualGroups(uid)
     return n
 end
 
-P.ShowProfile = Chat.ShowProfile
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_7 = function(self, u)
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowProfile(self, u)
+    STAGE.Chat_ShowProfile_6(self, u)
     local ok, err = pcall(function()
         local uid = tonumber(u.uid)
         if not uid or uid == LocalPlayer.UserId then return end
@@ -18681,6 +17730,7 @@ function Chat:ShowProfile(u)
     end)
     if not ok then warn("[Aether] mutual friends: " .. tostring(err)) end
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_7
 
 -- ==================== 3) settings live inside the Profile tab ====================
 local function MoveSub(sub, dst, win)
@@ -18818,22 +17868,22 @@ local function Post(self)
     end
 end
 
-P.Step = ESP._Step
-function ESP:_Step(dt)
-    P.Step(self, dt)
+STAGE.ESP__Step_2 = function(self, dt)
+    STAGE.ESP__Step_1(self, dt)
     if not (self.Alive and self.Frame.Visible) then return end
     pcall(Post, self)
 end
+ESP._Step = STAGE.ESP__Step_2
 
 -- re-apply a non-theme backdrop after a theme change (the body is theme-registered)
-P.SetThemeColor = Lib.SetThemeColor
-function Lib:SetThemeColor(key, color)
-    P.SetThemeColor(self, key, color)
+STAGE.Lib_SetThemeColor_2 = function(self, key, color)
+    STAGE.Lib_SetThemeColor_1(self, key, color)
     local pv = self.Preview
     if pv and pv.SetBackdrop and pv.Config and pv.Config.Backdrop and pv.Config.Backdrop ~= "Theme" then
         pcall(pv.SetBackdrop, pv, pv.Config.Backdrop)
     end
 end
+Lib.SetThemeColor = STAGE.Lib_SetThemeColor_2
 
 local ESPKeys = { "ESPBox", "ESPBoxFill", "ESPName", "ESPHealth", "ESPDist", "ESPTool", "ESPSkeleton", "ESPFlags", "ESPChams", "ESPTracer", "ESPHeadDot" }
 local Presets = {
@@ -18897,21 +17947,21 @@ local function ExtendESP(tab)
 end
 
 -- ==================== 5) main menu: breadcrumb, Ctrl+F, build hook ====================
-P.UpdateSub = Window._UpdateSub
-function Window:_UpdateSub()
-    P.UpdateSub(self)
+STAGE.Window__UpdateSub_2 = function(self)
+    STAGE.Window__UpdateSub_1(self)
     local tab = self.ActiveTab
     if tab and #tab.Subs > 1 and tab.ActiveSub then
         self.TitleLabel.Text = tab.Name .. "  ›  " .. tab.ActiveSub.Name
     end
 end
+Window._UpdateSub = STAGE.Window__UpdateSub_2
 
-P.SelectSub = Tab.SelectSub
-function Tab:SelectSub(sub)
-    P.SelectSub(self, sub)
+STAGE.Tab_SelectSub_2 = function(self, sub)
+    STAGE.Tab_SelectSub_1(self, sub)
     local w = self.Window
     if w and w.ActiveTab == self and w._UpdateSub then pcall(w._UpdateSub, w) end
 end
+Tab.SelectSub = STAGE.Tab_SelectSub_2
 
 Lib:Connect(UIS.InputBegan, function(i)
     if i.KeyCode ~= Enum.KeyCode.F then return end
@@ -18928,11 +17978,10 @@ Lib:Connect(UIS.InputBegan, function(i)
     end)
 end)
 
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
+STAGE.Lib_BuildSettingsTab_13 = function(self, window)
     window = window or self.MainWindow
     if window._p66 then return window.ProfileTab end
-    local tab = P.BuildSettingsTab(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_12(self, window)
     window._p66 = true
     local ok, err = pcall(function()
         if not window.ProfileTab then window.ProfileTab = Lib:_BuildProfile(window) end
@@ -18962,6 +18011,7 @@ function Lib:BuildSettingsTab(window)
     if not ok then warn("[Aether] profile / settings merge: " .. tostring(err)) end
     return window.ProfileTab or tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_13
 
 end
 -- ===================== end patch 6.6 =====================
@@ -19242,7 +18292,7 @@ function Lib:_PaintStatusDot()
     if w and w._stDot and w._stDot.Parent then w._stDot.BackgroundColor3 = self:StatusColor(self:LoadStatus().mode) end
 end
 
-function Lib:_StatusChanged()
+STAGE.Lib__StatusChanged_1 = function(self)
     self:_PaintStatusDot()
     local c = self.ChatObj
     if c then
@@ -19250,6 +18300,7 @@ function Lib:_StatusChanged()
         task.spawn(function() pcall(function() c:_PollOnce() end) end)
     end
 end
+Lib._StatusChanged = STAGE.Lib__StatusChanged_1
 
 function Lib:SetStatusMode(m)
     if not ModeInfo[m] then return end
@@ -19270,14 +18321,14 @@ function Lib:SetCustomStatus(emoji, text, secs)
 end
 
 -- do not disturb silences mention / DM / friend popups
-P.Notify = Lib.Notify
-function Lib:Notify(a, b, c)
+STAGE.Lib_Notify_3 = function(self, a, b, c)
     if type(a) == "table" and (a.Type == "info" or a.Type == "warn") and self:LoadStatus().mode == "dnd" then
         local t = tostring(a.Title or "")
         if t:find("^Mentioned by") or t:find("^Reply from") or t:find("^DM · ") or t:find("^Group · ") or t:find("^Friend request") then return end
     end
-    return P.Notify(self, a, b, c)
+    return STAGE.Lib_Notify_2(self, a, b, c)
 end
+Lib.Notify = STAGE.Lib_Notify_3
 
 function Chat:_StatusOf(uid)
     uid = tonumber(uid)
@@ -19530,9 +18581,8 @@ function Chat:_InitStatus()
 end
 
 -- ==================== 4) sidebar: right click + status dots ====================
-P.RenderSidebar = Chat._RenderSidebar
-function Chat:_RenderSidebar()
-    P.RenderSidebar(self)
+STAGE.Chat__RenderSidebar_9 = function(self)
+    STAGE.Chat__RenderSidebar_8(self)
     local sb = self._sb
     if not (sb and sb.list.Parent and sb.card.Visible) then return end
     local ok, err = pcall(function()
@@ -19573,6 +18623,7 @@ function Chat:_RenderSidebar()
     end)
     if not ok then warn("[Aether] sidebar menu: " .. tostring(err)) end
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_9
 
 -- ==================== 5) your picture: robust + saved to disk ====================
 do
@@ -19619,8 +18670,7 @@ function Chat:_ArtImage(entry, cb)
     end
 end
 
-P.SetArt = Lib.SetArt
-function Lib:SetArt(kind, entry)
+STAGE.Lib_SetArt_4 = function(self, kind, entry)
     local c = self.ChatObj
     local f = c and c._artFile
     if entry and entry.id and f and f.kind == kind then
@@ -19629,16 +18679,17 @@ function Lib:SetArt(kind, entry)
         if f.path then entry.file = f.path end
         c._artFile = nil
     end
-    return P.SetArt(self, kind, entry)
+    return STAGE.Lib_SetArt_3(self, kind, entry)
 end
+Lib.SetArt = STAGE.Lib_SetArt_4
 
-P.SetArtUp = Chat._SetArt
-function Chat:_SetArt(pk, payload)
+STAGE.Chat__SetArt_2 = function(self, pk, payload)
     local f = { kind = pk.kind, done = false }
     self._artFile = f
     self:_FetchBg(payload, function(path) f.path, f.done = path, true end)
-    return P.SetArtUp(self, pk, payload)
+    return STAGE.Chat__SetArt_1(self, pk, payload)
 end
+Chat._SetArt = STAGE.Chat__SetArt_2
 
 local function LockImage(img, store)
     if img:GetAttribute("p67") then return end
@@ -19649,9 +18700,8 @@ local function LockImage(img, store)
     end)
 end
 
-P.UpdateUserPanel = Chat._UpdateUserPanel
-function Chat:_UpdateUserPanel()
-    P.UpdateUserPanel(self)
+STAGE.Chat__UpdateUserPanel_3 = function(self)
+    STAGE.Chat__UpdateUserPanel_2(self)
     pcall(function()
         local u = self._up
         if not (u and u.name.Parent) then return end
@@ -19679,13 +18729,13 @@ function Chat:_UpdateUserPanel()
         end
     end)
 end
+Chat._UpdateUserPanel = STAGE.Chat__UpdateUserPanel_3
 
 -- ==================== 6) profile card: status dot + status bubble ====================
-P.ShowProfile = Chat.ShowProfile
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_8 = function(self, u)
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowProfile(self, u)
+    STAGE.Chat_ShowProfile_7(self, u)
     pcall(function()
         local uid = tonumber(u.uid)
         if not uid then return end
@@ -19712,6 +18762,7 @@ function Chat:ShowProfile(u)
         end
     end)
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_8
 
 -- ==================== 7) input: multi-line, wraps, never leaves the box ====================
 function Chat:_InitInputBox()
@@ -19810,9 +18861,8 @@ local function RxText(self, r)
     return text .. " reacted with " .. tostring(r.e)
 end
 
-P.RenderReactions = Chat._RenderReactions
-function Chat:_RenderReactions(item, list)
-    P.RenderReactions(self, item, list)
+STAGE.Chat__RenderReactions_3 = function(self, item, list)
+    STAGE.Chat__RenderReactions_2(self, item, list)
     pcall(function()
         local col = item and item:FindFirstChild("Col")
         local row = col and col:FindFirstChild("Reacts")
@@ -19831,6 +18881,7 @@ function Chat:_RenderReactions(item, list)
         end
     end)
 end
+Chat._RenderReactions = STAGE.Chat__RenderReactions_3
 
 -- ==================== 9) link previews (relay, then public APIs) ====================
 Lib.PreviewDirect = false -- true = last resort: your own client fetches the page (the site sees your IP)
@@ -19968,7 +19019,7 @@ local function ResolvePreview(self, url)
     return data
 end
 
-function Chat:LoadPreview(parent, url, order)
+STAGE.Chat_LoadPreview_2 = function(self, parent, url, order)
     if Lib.LinkPreviews == false then return end
     task.spawn(function()
         local d = ResolvePreview(self, url)
@@ -20008,10 +19059,10 @@ function Chat:LoadPreview(parent, url, order)
         end
     end)
 end
+Chat.LoadPreview = STAGE.Chat_LoadPreview_2
 
 -- ==================== 10) ESP preview: keeps model through death / respawn, stays centered ====================
-P.Rebuild = ESP.Rebuild
-function ESP:Rebuild()
+STAGE.ESP_Rebuild_2 = function(self)
     local old = self.Model
     local res = self:_Ensure(true)
     local char = res and res.model
@@ -20021,8 +19072,9 @@ function ESP:Rebuild()
         return
     end
     self._gap, self._frz, self._rel, self._view = nil, nil, nil, nil
-    return P.Rebuild(self)
+    return STAGE.ESP_Rebuild_1(self)
 end
+ESP.Rebuild = STAGE.ESP_Rebuild_2
 
 local function PreStep(self)
     if self._static or not self.Model then return end
@@ -20094,16 +19146,16 @@ local function Recenter(self)
     end
 end
 
-P.Step = ESP._Step
-function ESP:_Step(dt)
+STAGE.ESP__Step_3 = function(self, dt)
     local on = self.Alive and self.Frame.Visible
     if on then pcall(PreStep, self) end
-    P.Step(self, dt)
+    STAGE.ESP__Step_2(self, dt)
     if on then
         if self._gap then self.ViewLabel.Text = "Respawning..." end
         pcall(Recenter, self)
     end
 end
+ESP._Step = STAGE.ESP__Step_3
 
 -- ==================== 11) settings pages: auto correct, notification default, status ====================
 local function MakeLine(card, label, desc, order)
@@ -20217,9 +19269,8 @@ local function InjectSettings(chat, d)
     end)
 end
 
-P.OpenSettings = Chat.OpenSettings
-function Chat:OpenSettings(page)
-    P.OpenSettings(self, page)
+STAGE.Chat_OpenSettings_4 = function(self, page)
+    STAGE.Chat_OpenSettings_3(self, page)
     local root = self._set
     if root and root.Parent and not root:GetAttribute("p67") then
         root:SetAttribute("p67", true)
@@ -20230,21 +19281,21 @@ function Chat:OpenSettings(page)
         end)
     end
 end
+Chat.OpenSettings = STAGE.Chat_OpenSettings_4
 
 -- ==================== 12) main menu polish ====================
-P.SelectTab = Window.SelectTab
-function Window:SelectTab(tab)
-    P.SelectTab(self, tab)
+STAGE.Window_SelectTab_3 = function(self, tab)
+    STAGE.Window_SelectTab_2(self, tab)
     pcall(function()
         for _, t in ipairs(self.Tabs) do
             if t.Rail and t.Rail.Icon then Tint(t.Rail.Icon, t == self.ActiveTab and Lib.Theme.Accent or Lib.Theme.SubText, 0.12) end
         end
     end)
 end
+Window.SelectTab = STAGE.Window_SelectTab_3
 
-P.CreateWindow = Lib.CreateWindow
-function Lib:CreateWindow(cfg)
-    local win = P.CreateWindow(self, cfg)
+STAGE.Lib_CreateWindow_7 = function(self, cfg)
+    local win = STAGE.Lib_CreateWindow_6(self, cfg)
     pcall(function()
         local line = New("Frame", { Name = "AccentLine", Size = UDim2.new(1, -24, 0, 2), Position = UDim2.fromOffset(12, 0), ZIndex = 30, Theme = { BackgroundColor3 = "Accent" }, Parent = win.Main })
         New("UIGradient", { Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.15, 0.25),
@@ -20261,11 +19312,11 @@ function Lib:CreateWindow(cfg)
     end)
     return win
 end
+Lib.CreateWindow = STAGE.Lib_CreateWindow_7
 
 -- ==================== 13) hooks ====================
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_18 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_17(self, cfg)
     if chat and not chat._p67 then
         chat._p67 = true
         Lib:LoadStatus()
@@ -20302,6 +19353,7 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_18
 
 end
 -- ===================== end patch 6.7 =====================
@@ -20368,9 +19420,8 @@ do
     end
 end
 
-P.SetArt = Lib.SetArt
-function Lib:SetArt(kind, entry)
-    P.SetArt(self, kind, entry)
+STAGE.Lib_SetArt_5 = function(self, kind, entry)
+    STAGE.Lib_SetArt_4(self, kind, entry)
     if kind ~= "pfp" then return end
     local c = self.ChatObj
     if not c then return end
@@ -20382,6 +19433,7 @@ function Lib:SetArt(kind, entry)
         end)
     end)
 end
+Lib.SetArt = STAGE.Lib_SetArt_5
 
 -- ==================== 2) autocorrect: careful, saves undone words ====================
 local AC = Lib.AC
@@ -20657,13 +19709,12 @@ function Chat:_InitDrafts()
     end)
 end
 
-P.SetChannel = Chat.SetChannel
-function Chat:SetChannel(i)
+STAGE.Chat_SetChannel_7 = function(self, i)
     local S = Lib:LoadChatState()
     local from = self.Room
     local cur = NoTrail(self.Input.Text)
     if type(from) == "string" then S.drafts[from] = (Trim(cur) ~= "") and cur:sub(1, 2000) or nil end
-    local r = P.SetChannel(self, i)
+    local r = STAGE.Chat_SetChannel_6(self, i)
     local room = self.Room
     local function Restore()
         if self.Room ~= room then return end
@@ -20679,6 +19730,7 @@ function Chat:SetChannel(i)
     Lib:SaveChatState()
     return r
 end
+Chat.SetChannel = STAGE.Chat_SetChannel_7
 
 -- ==================== 5) forwarding images ====================
 local ARROW = utf8.char(0x21AA)
@@ -20820,9 +19872,8 @@ function Chat:_ForwardRun(src, chosen, comment)
 end
 
 -- ==================== 6) sidebar: notification markers only on real overrides ====================
-P.RenderSidebar = Chat._RenderSidebar
-function Chat:_RenderSidebar()
-    P.RenderSidebar(self)
+STAGE.Chat__RenderSidebar_10 = function(self)
+    STAGE.Chat__RenderSidebar_9(self)
     local sb = self._sb
     if not (sb and sb.list.Parent and sb.card.Visible) then return end
     pcall(function()
@@ -20855,6 +19906,7 @@ function Chat:_RenderSidebar()
         end
     end)
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_10
 
 -- ==================== 7) icons: aliases, fuzzy fallback, extra packs ====================
 do
@@ -21001,154 +20053,6 @@ function Lib:_BgFind(chat, q, page, minW, wide)
     return out
 end
 
-function Chat:BgSearch(target, after)
-    if not (FsOk() and (getcustomasset or getsynasset)) then
-        Lib:Notify({ Title = "Background", Text = "Your executor can't load image files. Use an asset id instead.", Type = "warn", Duration = 5 })
-        return
-    end
-    local Z, W, HH = 100, 540, 580
-    local dim = New("TextButton", { Name = "BgSearch", Text = "", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.5,
-        BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = Z, Parent = Lib.Overlay })
-    local card = Sink(New("Frame", { Size = UDim2.fromOffset(W, HH), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        ZIndex = Z + 1, Theme = { BackgroundColor3 = "Bg" }, Parent = dim }))
-    Corner(card, 10) Stroke(card)
-    local vp = Lib.Overlay.AbsoluteSize
-    New("UIScale", { Scale = (vp.X > 0 and vp.Y > 0) and math.min(1, vp.X / (W + 20), vp.Y / (HH + 20)) or 1, Parent = card })
-    local function Close() if dim.Parent then dim:Destroy() end end
-    dim.Activated:Connect(Close)
-    New("TextLabel", { Text = (target == "chat" and "Chat" or "Menu") .. " background", Font = Lib.FontBold, TextSize = 15, Size = UDim2.new(1, -80, 0, 30),
-        Position = UDim2.fromOffset(14, 0), TextXAlignment = LEFT, ZIndex = Z + 2, Parent = card })
-    local closeB = New("TextButton", { Text = "Close", TextSize = 12, Size = UDim2.fromOffset(56, 22), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 4),
-        BackgroundTransparency = 0, ZIndex = Z + 2, Theme = { BackgroundColor3 = "Field", TextColor3 = "Text" }, Parent = card })
-    Corner(closeB, 5)
-    closeB.Activated:Connect(Close)
-
-    local st = { q = "", page = 1, gen = 0, minW = 1280, wide = true }
-    local box = New("TextBox", { Text = "", PlaceholderText = "Search (e.g. city night, mountains, space)", PlaceholderColor3 = Lib.Theme.Dim, TextSize = 13,
-        Size = UDim2.new(1, -100, 0, 30), Position = UDim2.fromOffset(12, 34), BackgroundTransparency = 0, TextXAlignment = LEFT, ZIndex = Z + 2,
-        Theme = { BackgroundColor3 = "Field", TextColor3 = "Text" }, Parent = card })
-    Corner(box, 6) Pad(box, 10, 0, 10, 0)
-    local goBtn = New("TextButton", { Text = "Search", TextSize = 12, Size = UDim2.fromOffset(70, 30), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 34),
-        BackgroundTransparency = 0, ZIndex = Z + 2, Theme = { BackgroundColor3 = "Accent", TextColor3 = "OnAccent" }, Parent = card })
-    Corner(goBtn, 6)
-
-    local Run
-    local function ChipRow(y, label, opts, getv, setv)
-        New("TextLabel", { Text = label, TextSize = 11, Size = UDim2.fromOffset(44, 24), Position = UDim2.fromOffset(14, y), TextXAlignment = LEFT, ZIndex = Z + 2,
-            Theme = { TextColor3 = "Dim" }, Parent = card })
-        local f = New("Frame", { Size = UDim2.new(1, -70, 0, 24), Position = UDim2.fromOffset(58, y), BackgroundTransparency = 1, ZIndex = Z + 2, Parent = card })
-        List(f, 4, Enum.FillDirection.Horizontal)
-        local btns = {}
-        local function Paint()
-            for v, b in pairs(btns) do
-                local on = v == getv()
-                b.BackgroundColor3 = on and Lib.Theme.Accent or Lib.Theme.Field
-                b.TextColor3 = on and Lib.KnobOn() or Lib.Theme.SubText
-            end
-        end
-        for i, o in ipairs(opts) do
-            local b = New("TextButton", { Text = o[2], TextSize = 11, AutomaticSize = X, Size = UDim2.fromOffset(0, 24), LayoutOrder = i, BackgroundTransparency = 0, ZIndex = Z + 3, Parent = f })
-            Corner(b, 12) Pad(b, 10, 0, 10, 0)
-            btns[o[1]] = b
-            b.Activated:Connect(function()
-                setv(o[1])
-                Paint()
-                if st.q ~= "" then Run(1) end
-            end)
-        end
-        Paint()
-    end
-    ChipRow(72, "Size", { { 0, "Any size" }, { 1280, "HD 1280+" }, { 1920, "Full HD 1920+" } }, function() return st.minW end, function(v) st.minW = v end)
-    ChipRow(100, "Shape", { { true, "Wide" }, { false, "Any shape" } }, function() return st.wide end, function(v) st.wide = v end)
-
-    local grid = New("ScrollingFrame", { Size = UDim2.new(1, -16, 1, -166), Position = UDim2.fromOffset(8, 132), AutomaticCanvasSize = Y, ScrollBarThickness = 3, ZIndex = Z + 2, Parent = card })
-    New("UIGridLayout", { CellSize = UDim2.fromOffset(160, 100), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = grid })
-    local status = New("TextLabel", { Text = "Type something and press Enter. Large images only by default.", TextSize = 11, Size = UDim2.new(1, -24, 0, 16),
-        AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -8), TextXAlignment = LEFT, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = Z + 2,
-        Theme = { TextColor3 = "Dim" }, Parent = card })
-
-    local function Tile(r, order)
-        local b = New("TextButton", { Text = "", LayoutOrder = order, BackgroundTransparency = 0, ZIndex = Z + 3, Theme = { BackgroundColor3 = "Field" }, Parent = grid })
-        Corner(b, 6)
-        local pic = New("ImageLabel", { Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, ZIndex = Z + 4, Parent = b })
-        Corner(pic, 6)
-        local tag = r.w and (r.w .. "×" .. tostring(r.h or "?")) or "size unknown"
-        local lab = New("TextLabel", { Text = tag, TextSize = 10, Font = Lib.FontBold, Size = UDim2.fromOffset(0, 14), AutomaticSize = X, AnchorPoint = Vector2.new(0, 1),
-            Position = UDim2.new(0, 4, 1, -4), BackgroundTransparency = 0.25, BackgroundColor3 = Color3.new(0, 0, 0), TextColor3 = WHITE, ZIndex = Z + 5, Parent = b })
-        Corner(lab, 3) Pad(lab, 4, 0, 4, 0)
-        Lib:AddTooltip(b, tostring(r.src or ""))
-        task.spawn(function()
-            task.wait(((order - 1) % 12) * 0.06)
-            if not pic.Parent then return end
-            local base = Lib.ConfigFolder .. "/cache/bgth_" .. H32(r.thumb)
-            local asset
-            for _, ext in ipairs({ ".jpg", ".png", ".bmp" }) do
-                local ok, ex = pcall(isfile, base .. ext)
-                if ok and ex then asset = CustomAsset(base .. ext) break end
-            end
-            if not asset then
-                local body = Fetch(r.thumb)
-                local ext = type(body) == "string" and ThumbExt(body)
-                if ext then
-                    pcall(function() CachePath("x", "image/png") end)
-                    if pcall(writefile, base .. ext, body) then asset = CustomAsset(base .. ext) end
-                end
-            end
-            if asset and pic.Parent then pic.Image = asset end
-        end)
-        b.Activated:Connect(function()
-            Close()
-            Lib:Notify({ Title = "Background", Text = "Downloading " .. tag .. "...", Type = "info", Duration = 3 })
-            self:_FetchBg({ url = r.url, fallback = r.alt }, function(path)
-                if not path then
-                    Lib:Notify({ Title = "Background", Text = "Couldn't download that image. Try another.", Type = "error", Duration = 5 })
-                    return
-                end
-                Lib:SetBg(target, "file:" .. path)
-                Lib:Notify({ Title = "Background", Text = (target == "chat" and "Chat" or "Menu") .. " background applied.", Type = "success", Duration = 2.5 })
-                if after then Safe(after) end
-            end)
-        end)
-    end
-
-    Run = function(page)
-        st.gen = st.gen + 1
-        local gen = st.gen
-        st.page = page
-        if page == 1 then
-            for _, c in ipairs(grid:GetChildren()) do if not c:IsA("UIGridLayout") then c:Destroy() end end
-        else
-            local m = grid:FindFirstChild("More")
-            if m then m:Destroy() end
-        end
-        status.Text = "Searching..."
-        task.spawn(function()
-            local list = Lib:_BgFind(self, st.q, page, st.minW, st.wide)
-            if gen ~= st.gen or not card.Parent then return end
-            for i, r in ipairs(list) do Tile(r, (page - 1) * 1000 + i) end
-            if #list == 0 and page == 1 then
-                status.Text = "No results. Try other words, or choose \"Any size\" / \"Any shape\"."
-            else
-                status.Text = "Tap an image to use it. Sources: Wikimedia Commons, Openverse."
-            end
-            if #list > 0 then
-                local more = New("TextButton", { Name = "More", Text = "More results", TextSize = 12, LayoutOrder = page * 1000 + 999, BackgroundTransparency = 0, ZIndex = Z + 3,
-                    Theme = { BackgroundColor3 = "Field", TextColor3 = "Accent" }, Parent = grid })
-                Corner(more, 6)
-                more.Activated:Connect(function() Run(page + 1) end)
-            end
-        end)
-    end
-    local function Go()
-        local t = Trim(box.Text)
-        if t == "" then return end
-        st.q = t
-        Run(1)
-    end
-    goBtn.Activated:Connect(Go)
-    box.FocusLost:Connect(function(enter) if enter then Go() end end)
-    if not Lib.Touch then task.defer(function() if box.Parent then box:CaptureFocus() end end) end
-end
 
 -- ==================== 9) wiring ====================
 function Chat:_InitP68()
@@ -21173,15 +20077,15 @@ function Chat:_InitP68()
     Try("sidebar", function() self:_QueueSidebar() end)
 end
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_19 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_18(self, cfg)
     if chat and not chat._p68 then
         chat._p68 = true
         chat:_InitP68()
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_19
 
 end
 -- ===================== end patch 6.8 =====================
@@ -21216,15 +20120,15 @@ Decode = function(res)
 end
 
 -- profile cards opened from a message / list entry that still carries "priv"
-P.ShowProfile = Chat.ShowProfile
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_9 = function(self, u)
     if type(u) == "table" and u.priv ~= nil then
         local c = {}
         for k, v in pairs(u) do if k ~= "priv" then c[k] = v end end
         u = c
     end
-    return P.ShowProfile(self, u)
+    return STAGE.Chat_ShowProfile_8(self, u)
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_9
 
 -- ==================== 2) background search = the profile picture search ====================
 local function IsGifR(r)
@@ -21358,13 +20262,13 @@ function Chat:BgSearch(target, after)
 end
 
 -- ==================== 3) forwarding images: no "upload was refused" notification ====================
-P.Notify = Lib.Notify
-function Lib:Notify(a, b, c)
+STAGE.Lib_Notify_4 = function(self, a, b, c)
     if type(a) == "table" and a.Title == "Forward" and type(a.Text) == "string" and a.Text:find("upload was refused", 1, true) then
         return
     end
-    return P.Notify(self, a, b, c)
+    return STAGE.Lib_Notify_3(self, a, b, c)
 end
+Lib.Notify = STAGE.Lib_Notify_4
 
 end
 -- ===================== end patch 6.9 =====================
@@ -21428,23 +20332,6 @@ Lib.Themes.Nord = { Bg = Color3.fromRGB(36, 41, 51), Surface = Color3.fromRGB(43
     Text = Color3.fromRGB(229, 233, 240), SubText = Color3.fromRGB(167, 175, 190), Dim = Color3.fromRGB(120, 130, 148) }
 Lib.Presets.Blurple = Color3.fromRGB(88, 101, 242)
 
--- ---------- 2) tween guard: styled chat rows keep their transparent bubble ----------
-local PrevTween = Tween
-Tween = function(inst, props, ...)
-    if typeof(inst) == "Instance" and type(props) == "table" and props.BackgroundTransparency ~= nil and inst:GetAttribute("p70flat") then
-        local rest, n = {}, 0
-        for k, v in pairs(props) do
-            if k ~= "BackgroundTransparency" then rest[k] = v n = n + 1 end
-        end
-        if n == 0 then
-            return { Completed = Signal.new(), Cancel = function() end, Play = function() end, Pause = function() end }
-        end
-        props = rest
-    end
-    return PrevTween(inst, props, ...)
-end
-Lib.Tween = Tween
-
 -- ---------- 3) sidebar rail: discord-style left pill ----------
 function Lib:_P70Rail(rail)
     if not rail or rail._p70 then return end
@@ -21471,27 +20358,26 @@ function Lib:_P70Rail(rail)
     end)
 end
 
-P.AddTab = Window.AddTab
-function Window:AddTab(name, icon, hidden)
-    local tab = P.AddTab(self, name, icon, hidden)
+STAGE.Window_AddTab_2 = function(self, name, icon, hidden)
+    local tab = STAGE.Window_AddTab_1(self, name, icon, hidden)
     pcall(function() Lib:_P70Rail(tab.Rail) end)
     return tab
 end
+Window.AddTab = STAGE.Window_AddTab_2
 
 -- ---------- 4) window: header divider, groupbox look ----------
-P.CreateWindow = Lib.CreateWindow
-function Lib:CreateWindow(cfg)
-    local win = P.CreateWindow(self, cfg)
+STAGE.Lib_CreateWindow_8 = function(self, cfg)
+    local win = STAGE.Lib_CreateWindow_7(self, cfg)
     pcall(function()
         New("Frame", { Name = "HeaderLine", Size = UDim2.new(1, -(win.SW + 1), 0, 1), Position = UDim2.fromOffset(win.SW + 1, 45),
             BackgroundTransparency = 0.55, Theme = { BackgroundColor3 = "Stroke" }, Parent = win.Main })
     end)
     return win
 end
+Lib.CreateWindow = STAGE.Lib_CreateWindow_8
 
-P.AddGroupbox = SubTab.AddGroupbox
-function SubTab:AddGroupbox(name, side, opts)
-    local box = P.AddGroupbox(self, name, side, opts)
+STAGE.SubTab_AddGroupbox_4 = function(self, name, side, opts)
+    local box = STAGE.SubTab_AddGroupbox_3(self, name, side, opts)
     pcall(function()
         local f = box.Frame
         local cr = f:FindFirstChildOfClass("UICorner")
@@ -21503,6 +20389,7 @@ function SubTab:AddGroupbox(name, side, opts)
     end)
     return box
 end
+SubTab.AddGroupbox = STAGE.SubTab_AddGroupbox_4
 
 -- ---------- 5) chat: message rows ----------
 function Chat:_FlatFix(item)
@@ -21599,10 +20486,9 @@ function Chat:_P70Style(item, msg, meta)
     self:_FlatFix(item)
 end
 
-P.AddMessage = Chat.AddMessage
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_10 = function(self, msg)
     local last = self.Items[#self.Items]
-    local res = P.AddMessage(self, msg)
+    local res = STAGE.Chat_AddMessage_9(self, msg)
     local item = self.Items[#self.Items]
     local meta = item and item ~= last and self.Meta[item]
     if meta and meta.msg == msg and meta.flat and Lib:LoadLook().Rows and Lib.Skin.MsgStyle ~= "Bubbles" then
@@ -21611,10 +20497,10 @@ function Chat:AddMessage(msg)
     end
     return res
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_10
 
-P.RenderReactions = Chat._RenderReactions
-function Chat:_RenderReactions(item, list)
-    P.RenderReactions(self, item, list)
+STAGE.Chat__RenderReactions_4 = function(self, item, list)
+    STAGE.Chat__RenderReactions_3(self, item, list)
     pcall(function()
         local col = item and item:FindFirstChild("Col")
         local row = col and col:FindFirstChild("Reacts")
@@ -21628,6 +20514,7 @@ function Chat:_RenderReactions(item, list)
         end
     end)
 end
+Chat._RenderReactions = STAGE.Chat__RenderReactions_4
 
 -- ---------- 6) chat: sidebar sections + unread pill ----------
 local FoldKeys = { favorites = true, channels = true, ["direct messages"] = true, groups = true }
@@ -21695,19 +20582,18 @@ function Chat:_P70Sidebar(sb)
     end
 end
 
-P.RenderSidebar = Chat._RenderSidebar
-function Chat:_RenderSidebar()
-    P.RenderSidebar(self)
+STAGE.Chat__RenderSidebar_11 = function(self)
+    STAGE.Chat__RenderSidebar_10(self)
     local sb = self._sb
     if not (sb and sb.list.Parent and sb.card.Visible) then return end
     local ok, err = pcall(function() self:_P70Sidebar(sb) end)
     if not ok then warn("[Aether] sidebar sections: " .. tostring(err)) end
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_11
 
 -- ---------- 7) chat: placeholder + header text ----------
-P.RefreshChannel = Chat._RefreshChannel
-function Chat:_RefreshChannel()
-    P.RefreshChannel(self)
+STAGE.Chat__RefreshChannel_6 = function(self)
+    STAGE.Chat__RefreshChannel_5(self)
     pcall(function()
         local ch = self.Channels and self.Channels[self.ChIndex]
         if self.Config and ch then
@@ -21719,18 +20605,18 @@ function Chat:_RefreshChannel()
         end
     end)
 end
+Chat._RefreshChannel = STAGE.Chat__RefreshChannel_6
 
-P.SidebarLayout = Chat._SidebarLayout
-function Chat:_SidebarLayout()
+STAGE.Chat__SidebarLayout_2 = function(self)
     local was = self.Wide
-    P.SidebarLayout(self)
+    STAGE.Chat__SidebarLayout_1(self)
     if was ~= self.Wide then pcall(function() self:_RefreshChannel() end) end
 end
+Chat._SidebarLayout = STAGE.Chat__SidebarLayout_2
 
 -- ---------- 8) chat: one-time tweaks ----------
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_20 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_19(self, cfg)
     if chat and not chat._p70 then
         chat._p70 = true
         Lib:LoadLook()
@@ -21746,11 +20632,11 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_20
 
 -- ---------- 9) settings: extra themes / presets + the toggle ----------
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_14 = function(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_13(self, window)
     if tab and not tab._p70 then
         tab._p70 = true
         pcall(function()
@@ -21759,27 +20645,11 @@ function Lib:BuildSettingsTab(window)
             local pr = Lib.Options.__Preset
             if pr then pr:SetValues({ "Blue", "Teal", "Violet", "Rose", "Amber", "Red", "Green", "Mono", "Blurple" }) end
         end)
-        pcall(function()
-            local look = Lib:LoadLook()
-            for _, sub in ipairs(tab.Subs) do
-                for _, g in ipairs(sub.Groupboxes) do
-                    if g.Name == "Appearance" and not g._p70 then
-                        g._p70 = true
-                        g:AddToggle("RoomyRows", { Text = "Roomy chat messages", Default = look.Rows, IgnoreConfig = true,
-                            Tooltip = "Larger avatars, row hover and mention stripe in the Discord message style.",
-                            Callback = function(v)
-                                look.Rows = v and true or false
-                                Lib:SaveLook()
-                                local c = Lib.ChatObj
-                                if c then pcall(function() c:_ReloadMessages() end) end
-                            end })
-                    end
-                end
-            end
-        end)
+        pcall(function() Lib:LoadLook() end) -- Roomy rows row was hidden by 8.1; keep the load
     end
     return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_14
 
 end
 -- ===================== end patch 7.0 =====================
@@ -21801,7 +20671,7 @@ do
     local loaded, tick = false, 0
     local function Path() return Lib.ConfigFolder .. "/look71.json" end
 
-    function Lib:LoadLook71()
+    STAGE.Lib_LoadLook71_1 = function(self)
         if loaded then return self.Look71 end
         loaded = true
         if FsOk() then
@@ -21819,6 +20689,7 @@ do
         end
         return self.Look71
     end
+    Lib.LoadLook71 = STAGE.Lib_LoadLook71_1
 
     function Lib:SaveLook71()
         if not FsOk() then return end
@@ -21871,7 +20742,7 @@ function Chat:_FlatHeader()
     if self._hdrLine then self._hdrLine.Visible = flat end
 end
 
-function Chat:_SidebarLayout()
+STAGE.Chat__SidebarLayout_3 = function(self)
     local sb = self._sb
     if not sb then return end
     local L = Lib:LoadLook71()
@@ -21932,6 +20803,7 @@ function Chat:_SidebarLayout()
         task.defer(function() pcall(self._RefreshMembers, self, true) end)
     end
 end
+Chat._SidebarLayout = STAGE.Chat__SidebarLayout_3
 
 -- ---------- 2) member list panel ----------
 function Chat:_InitMembers()
@@ -21949,7 +20821,7 @@ function Chat:_InitMembers()
     self._mem = { card = card, title = title, list = list, sig = "" }
 end
 
-function Chat:_MemberEntries()
+STAGE.Chat__MemberEntries_1 = function(self)
     local out, seen = {}, {}
     local me = LocalPlayer.UserId
     local ch = self.Channels[self.ChIndex]
@@ -22003,8 +20875,9 @@ function Chat:_MemberEntries()
     end)
     return out
 end
+Chat._MemberEntries = STAGE.Chat__MemberEntries_1
 
-function Chat:_MemberRow(parent, e, order)
+STAGE.Chat__MemberRow_1 = function(self, parent, e, order)
     local u = { uid = e.uid, name = e.name, display = e.display }
     local sub = e.text ~= "" and e.text or nil
     local b = New("TextButton", { Name = "MemRow", Text = "", Size = UDim2.new(1, 0, 0, H(40)), LayoutOrder = order, BackgroundTransparency = 1,
@@ -22032,8 +20905,9 @@ function Chat:_MemberRow(parent, e, order)
         self:UserMenu(u, b)
     end)
 end
+Chat._MemberRow = STAGE.Chat__MemberRow_1
 
-function Chat:_RefreshMembers(force)
+STAGE.Chat__RefreshMembers_1 = function(self, force)
     local m = self._mem
     if not (m and self._memOn and m.card.Parent) then return end
     local ents = self:_MemberEntries()
@@ -22065,6 +20939,7 @@ function Chat:_RefreshMembers(force)
         self:_MemberRow(m.list, e, order)
     end
 end
+Chat._RefreshMembers = STAGE.Chat__RefreshMembers_1
 
 -- ---------- 3) header: topic segment, divider, members button ----------
 function Chat:_PaintTopic()
@@ -22087,9 +20962,8 @@ function Chat:_PaintTopic()
     lbl.Text = base .. "  <font color='#" .. Hex("Dim") .. "'>│  " .. RichEsc(t) .. "</font>"
 end
 
-P.RefreshChannel = Chat._RefreshChannel
-function Chat:_RefreshChannel()
-    P.RefreshChannel(self)
+STAGE.Chat__RefreshChannel_7 = function(self)
+    STAGE.Chat__RefreshChannel_6(self)
     pcall(function()
         if self.ChLabel then self._topicBase = self.ChLabel.Text end
         self:_FlatHeader()
@@ -22097,6 +20971,7 @@ function Chat:_RefreshChannel()
         self:_PaintWelcome()
     end)
 end
+Chat._RefreshChannel = STAGE.Chat__RefreshChannel_7
 
 function Chat:_P71HeaderInit()
     if self._hdr71 then return end
@@ -22153,7 +21028,7 @@ function Chat:_P71Welcome()
     self:_PaintWelcome()
 end
 
-function Chat:_PaintWelcome()
+STAGE.Chat__PaintWelcome_1 = function(self)
     local w = self._wel
     if not w then return end
     local ch = self.Channels[self.ChIndex]
@@ -22184,6 +21059,7 @@ function Chat:_PaintWelcome()
         w.desc.Text = "This is the start of the #" .. name .. " channel. Say hi!"
     end
 end
+Chat._PaintWelcome = STAGE.Chat__PaintWelcome_1
 
 -- ---------- 5) owner badge + welcome refresh on new messages ----------
 function Chat:_P71Badge(item, msg)
@@ -22200,10 +21076,9 @@ function Chat:_P71Badge(item, msg)
     head.Text = n > 0 and t or (head.Text .. "  " .. badge)
 end
 
-P.AddMessage = Chat.AddMessage
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_11 = function(self, msg)
     local last = self.Items[#self.Items]
-    local res = P.AddMessage(self, msg)
+    local res = STAGE.Chat_AddMessage_10(self, msg)
     pcall(self._PaintWelcome, self)
     local item = self.Items[#self.Items]
     local meta = item and item ~= last and self.Meta[item]
@@ -22212,6 +21087,7 @@ function Chat:AddMessage(msg)
     end
     return res
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_11
 
 -- ---------- 6) composer: + on the left, emoji button on the right ----------
 function Chat:_P71Composer()
@@ -22260,8 +21136,7 @@ function Chat:_P71Composer()
 end
 
 -- ---------- 7) chevron menu: layout switch + member list ----------
-P.PopMenu = Chat._PopMenu
-function Chat:_PopMenu(spec, anchor)
+STAGE.Chat__PopMenu_6 = function(self, spec, anchor)
     if anchor ~= nil and anchor == self.ChBtn and spec.Name ~= "Notifications" and spec.Sections and spec.Sections[2] then
         local S = Lib:LoadChatState()
         local toCompact = S.layout ~= "Compact"
@@ -22281,16 +21156,16 @@ function Chat:_PopMenu(spec, anchor)
             end })
         end
     end
-    return P.PopMenu(self, spec, anchor)
+    return STAGE.Chat__PopMenu_5(self, spec, anchor)
 end
+Chat._PopMenu = STAGE.Chat__PopMenu_6
 
 -- ---------- 8) toasts get a type icon ----------
-P.Notify = Lib.Notify
-function Lib:Notify(a, b, c)
+STAGE.Lib_Notify_5 = function(self, a, b, c)
     local hold = self.Overlay and self.Overlay:FindFirstChild("Notifications")
     local before = {}
     if hold then for _, k in ipairs(hold:GetChildren()) do before[k] = true end end
-    local r = P.Notify(self, a, b, c)
+    local r = STAGE.Lib_Notify_4(self, a, b, c)
     pcall(function()
         hold = self.Overlay:FindFirstChild("Notifications")
         if not hold then return end
@@ -22321,9 +21196,10 @@ function Lib:Notify(a, b, c)
     end)
     return r
 end
+Lib.Notify = STAGE.Lib_Notify_5
 
 -- ---------- 9) main window: status bar + Ctrl F chip ----------
-function Window:_P71Status()
+STAGE.Window__P71Status_1 = function(self)
     if self._st71 or not (self.Main and self.Main.Parent) then return end
     local bar = New("Frame", { Name = "StatusBar", Size = UDim2.new(1, -(self.SW + 1), 0, 22), AnchorPoint = Vector2.new(0, 1),
         Position = UDim2.new(0, self.SW + 1, 1, 0), BackgroundTransparency = 1, ZIndex = 8, Parent = self.Main })
@@ -22336,16 +21212,17 @@ function Window:_P71Status()
     self._st71 = { bar = bar, left = left, right = right }
     self:_UpdateSubBar()
 end
+Window._P71Status = STAGE.Window__P71Status_1
 
 -- Pages give up 22px at the bottom for the bar (the original code re-sets Pages.Size, so this is applied after it)
-P.UpdateSubBar = Window._UpdateSubBar
-function Window:_UpdateSubBar()
-    P.UpdateSubBar(self)
+STAGE.Window__UpdateSubBar_2 = function(self)
+    STAGE.Window__UpdateSubBar_1(self)
     if self._st71 and self.Pages and Lib:LoadLook71().StatusBar ~= false then
         local s = self.Pages.Size
         self.Pages.Size = UDim2.new(s.X.Scale, s.X.Offset, s.Y.Scale, s.Y.Offset - 22)
     end
 end
+Window._UpdateSubBar = STAGE.Window__UpdateSubBar_2
 
 function Window:_P71SearchChip()
     local box = self.SearchBox
@@ -22383,51 +21260,31 @@ do
     end)
 end
 
-P.CreateWindow = Lib.CreateWindow
-function Lib:CreateWindow(cfg)
-    local win = P.CreateWindow(self, cfg)
+STAGE.Lib_CreateWindow_9 = function(self, cfg)
+    local win = STAGE.Lib_CreateWindow_8(self, cfg)
     pcall(function() win:_P71Status() end)
     pcall(function() win:_P71SearchChip() end)
     return win
 end
+Lib.CreateWindow = STAGE.Lib_CreateWindow_9
 
 -- ---------- 10) settings group ----------
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_15 = function(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_14(self, window)
     if tab and not tab._p71 then
         tab._p71 = true
         pcall(function()
-            local L = Lib:LoadLook71()
-            local sub
+            -- "Chat look" groupbox was hidden again by 8.1; only its Status bar
+            -- toggle survived, moved into the Menu groupbox (native since 8.1).
+            local menuGb
             for _, s in ipairs(tab.Subs) do
-                if s.Name == "Interface" then sub = s end
+                for _, g in ipairs(s.Groupboxes) do
+                    if g.Name == "Menu" then menuGb = g end
+                end
             end
-            if not sub then return end
-            local gb = sub:AddLeftGroupbox("Chat look", { Icon = "message-square", Collapsible = true })
-            gb:AddToggle("ChatMembers", { Text = "Member list (fullscreen)", Default = L.Members, IgnoreConfig = true,
-                Tooltip = "Discord layout, fullscreen only: shows who is in the chat on the right.",
-                Callback = function(v)
-                    L.Members = v and true or false
-                    Lib:SaveLook71()
-                    local c = Lib.ChatObj
-                    if c then pcall(function() c:_SidebarLayout() c:_RefreshMembers(true) end) end
-                end })
-            gb:AddToggle("ChatWelcome", { Text = "Welcome header", Default = L.Welcome, IgnoreConfig = true,
-                Callback = function(v)
-                    L.Welcome = v and true or false
-                    Lib:SaveLook71()
-                    local c = Lib.ChatObj
-                    if c and c._wel then c._wel.key = nil pcall(c._PaintWelcome, c) end
-                end })
-            gb:AddSlider("ChatCompactW", { Text = "Compact fullscreen width", Min = 480, Max = 1100, Default = L.CompactW, Rounding = 0, Suffix = "px", IgnoreConfig = true,
-                Callback = function(v)
-                    L.CompactW = v
-                    Lib:SaveLook71()
-                    local c = Lib.ChatObj
-                    if c then pcall(c._SidebarLayout, c) end
-                end })
-            gb:AddToggle("StatusBarOn", { Text = "Status bar (main window)", Default = L.StatusBar, IgnoreConfig = true,
+            if not menuGb then return end
+            local L = Lib:LoadLook71()
+            menuGb:AddToggle("StatusBarOn", { Text = "Status bar (main window)", Default = L.StatusBar, IgnoreConfig = true,
                 Callback = function(v)
                     L.StatusBar = v and true or false
                     Lib:SaveLook71()
@@ -22441,11 +21298,11 @@ function Lib:BuildSettingsTab(window)
     end
     return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_15
 
 -- ---------- 11) hook ----------
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_21 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_20(self, cfg)
     if chat and not chat._p71 then
         chat._p71 = true
         Lib:LoadLook71()
@@ -22461,6 +21318,7 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_21
 
 end
 -- ===================== end patch 7.1 =====================
@@ -22544,9 +21402,8 @@ local function SortEntries(out)
     end)
 end
 
-P.MemberEntries = Chat._MemberEntries
-function Chat:_MemberEntries()
-    local out = P.MemberEntries(self)
+STAGE.Chat__MemberEntries_2 = function(self)
+    local out = STAGE.Chat__MemberEntries_1(self)
     pcall(function()
         local L = Lib:LoadLook72()
         local ch = self.Channels[self.ChIndex]
@@ -22577,11 +21434,11 @@ function Chat:_MemberEntries()
     end)
     return out
 end
+Chat._MemberEntries = STAGE.Chat__MemberEntries_2
 
 -- "Browse all N people" row under the list
-P.RefreshMembers = Chat._RefreshMembers
-function Chat:_RefreshMembers(force)
-    P.RefreshMembers(self, force)
+STAGE.Chat__RefreshMembers_2 = function(self, force)
+    STAGE.Chat__RefreshMembers_1(self, force)
     pcall(function()
         local m = self._mem
         if not (m and self._memOn and m.list.Parent) then return end
@@ -22606,6 +21463,7 @@ function Chat:_RefreshMembers(force)
         foot.Text = "Browse all " .. total .. " people  ›"
     end)
 end
+Chat._RefreshMembers = STAGE.Chat__RefreshMembers_2
 
 -- ---------- 3) people popup opens on Everyone (online + offline) ----------
 function Chat:ShowUsers(pick)
@@ -22634,19 +21492,18 @@ function Chat:ShowUsers(pick)
 end
 
 -- pill: "3 online · 24 total"
-P.SetStatus = Chat.SetStatus
-function Chat:SetStatus(state, text)
+STAGE.Chat_SetStatus_3 = function(self, state, text)
     local total = self._auTotal
     if state == "Connected" and type(text) == "string" and total and total > (self.Online or 0) and Lib:LoadLook72().Offline then
         text = text .. " · " .. total .. " total"
     end
-    return P.SetStatus(self, state, text)
+    return STAGE.Chat_SetStatus_2(self, state, text)
 end
+Chat.SetStatus = STAGE.Chat_SetStatus_3
 
 -- ---------- 4) member list inside the windowed chat ----------
-P.ApplyLayout = Chat._ApplyLayout
-function Chat:_ApplyLayout()
-    P.ApplyLayout(self)
+STAGE.Chat__ApplyLayout_2 = function(self)
+    STAGE.Chat__ApplyLayout_1(self)
     if self.Full then return end
     local discord = Lib:LoadChatState().layout ~= "Compact"
     if not (discord and Lib:LoadLook72().Win) then return end
@@ -22660,10 +21517,10 @@ function Chat:_ApplyLayout()
     end
     self:_SidebarLayout()
 end
+Chat._ApplyLayout = STAGE.Chat__ApplyLayout_2
 
-P.SidebarLayout = Chat._SidebarLayout
-function Chat:_SidebarLayout()
-    P.SidebarLayout(self)
+STAGE.Chat__SidebarLayout_4 = function(self)
+    STAGE.Chat__SidebarLayout_3(self)
     pcall(function()
         local sb = self._sb
         if not sb then return end
@@ -22692,6 +21549,7 @@ function Chat:_SidebarLayout()
         self._winMemWas = win and true or false
     end)
 end
+Chat._SidebarLayout = STAGE.Chat__SidebarLayout_4
 
 function Chat:_P72Init()
     if self._p72i then return end
@@ -22749,12 +21607,12 @@ function Chat:_P72UserBell()
     end)
 end
 
-P.StatusChanged = Lib._StatusChanged
-function Lib:_StatusChanged()
-    P.StatusChanged(self)
+STAGE.Lib__StatusChanged_2 = function(self)
+    STAGE.Lib__StatusChanged_1(self)
     local c = self.ChatObj
     if c and c._bellPaint then pcall(c._bellPaint) end
 end
+Lib._StatusChanged = STAGE.Lib__StatusChanged_2
 
 -- ---------- 6) Alt + Up / Down switches conversation ----------
 Lib:Connect(UIS.InputBegan, function(i)
@@ -22768,61 +21626,18 @@ Lib:Connect(UIS.InputBegan, function(i)
 end)
 
 -- ---------- 7) mention chips ----------
-P.Rich = Chat._Rich
-function Chat:_Rich(text, meta)
-    local s = P.Rich(self, text, meta)
+STAGE.Chat__Rich_5 = function(self, text, meta)
+    local s = STAGE.Chat__Rich_4(self, text, meta)
     s = s:gsub("(<font color='#(%x+)'><b>@[%w_]+</b></font>)", "<mark color='#%2' transparency='0.82'>%1</mark>")
     return s
 end
+Chat._Rich = STAGE.Chat__Rich_5
 
 -- ---------- 8) settings ----------
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
-    if tab and not tab._p72 then
-        tab._p72 = true
-        pcall(function()
-            local L = Lib:LoadLook72()
-            local gb
-            for _, s in ipairs(tab.Subs) do
-                for _, g in ipairs(s.Groupboxes) do
-                    if g.Name == "Chat look" then gb = g end
-                end
-            end
-            if not gb then return end
-            gb:AddToggle("ChatOffline", { Text = "Show offline members", Default = L.Offline, IgnoreConfig = true,
-                Tooltip = "Lists people who are offline too (public channels), with last seen for friends.",
-                Callback = function(v)
-                    L.Offline = v and true or false
-                    Lib:SaveLook72()
-                    local c = Lib.ChatObj
-                    if c then
-                        if c._mem then c._mem.sig = "" end
-                        if L.Offline then pcall(c._KickAllUsers, c, true) end
-                        pcall(c._RefreshMembers, c, true)
-                    end
-                end })
-            gb:AddToggle("ChatPeopleWin", { Text = "Member list in windowed chat", Default = L.Win, IgnoreConfig = true,
-                Tooltip = "Widens the chat panel by 232px. Needs spare screen width.",
-                Callback = function(v)
-                    L.Win = v and true or false
-                    Lib:SaveLook72()
-                    local c = Lib.ChatObj
-                    if c then
-                        pcall(c._ApplyLayout, c)
-                        pcall(c._SidebarLayout, c)
-                        pcall(c._RefreshMembers, c, true)
-                    end
-                end })
-        end)
-    end
-    return tab
-end
 
 -- ---------- 9) hook ----------
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_22 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_21(self, cfg)
     if chat and not chat._p72 then
         chat._p72 = true
         Lib:LoadLook72()
@@ -22839,6 +21654,7 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_22
 
 end
 -- ===================== end patch 7.2 =====================
@@ -22959,9 +21775,8 @@ function Lib:_P73Chip(b)
     end)
 end
 
-P.AddPanelButton = Window._AddPanelButton
-function Window:_AddPanelButton(panel, icon, label, tip)
-    local b = P.AddPanelButton(self, panel, icon, label, tip)
+STAGE.Window__AddPanelButton_2 = function(self, panel, icon, label, tip)
+    local b = STAGE.Window__AddPanelButton_1(self, panel, icon, label, tip)
     pcall(function()
         Lib:_P73Chip(b)
         b:Layout(nil, self.Compact)
@@ -22970,10 +21785,10 @@ function Window:_AddPanelButton(panel, icon, label, tip)
     end)
     return b
 end
+Window._AddPanelButton = STAGE.Window__AddPanelButton_2
 
-P.SetThemeColor = Lib.SetThemeColor
-function Lib:SetThemeColor(key, color)
-    P.SetThemeColor(self, key, color)
+STAGE.Lib_SetThemeColor_3 = function(self, key, color)
+    STAGE.Lib_SetThemeColor_2(self, key, color)
     if not self._dockQ73 then
         self._dockQ73 = true
         task.defer(function()
@@ -22983,11 +21798,11 @@ function Lib:SetThemeColor(key, color)
         end)
     end
 end
+Lib.SetThemeColor = STAGE.Lib_SetThemeColor_3
 
 Lib.Look71.StatusBar = false
-P.LoadLook71 = Lib.LoadLook71
-function Lib:LoadLook71()
-    local L = P.LoadLook71(self)
+STAGE.Lib_LoadLook71_2 = function(self)
+    local L = STAGE.Lib_LoadLook71_1(self)
     if not self._m73 and FsOk() then
         self._m73 = true
         pcall(function()
@@ -23001,10 +21816,10 @@ function Lib:LoadLook71()
     end
     return L
 end
+Lib.LoadLook71 = STAGE.Lib_LoadLook71_2
 
-P.P71Status = Window._P71Status
-function Window:_P71Status()
-    P.P71Status(self)
+STAGE.Window__P71Status_2 = function(self)
+    STAGE.Window__P71Status_1(self)
     local s = self._st71
     if not s then return end
     for _, c in ipairs(s.bar:GetChildren()) do
@@ -23012,6 +21827,7 @@ function Window:_P71Status()
     end
     s.right.Visible = false
 end
+Window._P71Status = STAGE.Window__P71Status_2
 
 function Chat:_P73EnsureFriends()
     if self.Friends.loaded then return end
@@ -23021,8 +21837,7 @@ function Chat:_P73EnsureFriends()
     while not done and os.clock() - t0 < 4 do task.wait(0.05) end
 end
 
-P.Do = Chat._Do
-function Chat:_Do(path, query, method, body, room)
+STAGE.Chat__Do_8 = function(self, path, query, method, body, room)
     if (path == "/group" or path == "/group/invite") and method == "POST" and type(body) == "string" then
         local ok, d = pcall(HttpService.JSONDecode, HttpService, body)
         if ok and type(d) == "table" then
@@ -23044,11 +21859,11 @@ function Chat:_Do(path, query, method, body, room)
             end
         end
     end
-    return P.Do(self, path, query, method, body, room)
+    return STAGE.Chat__Do_7(self, path, query, method, body, room)
 end
+Chat._Do = STAGE.Chat__Do_8
 
-P.PeopleBrowser = Chat.PeopleBrowser
-function Chat:PeopleBrowser(o)
+STAGE.Chat_PeopleBrowser_3 = function(self, o)
     if (self._fo73 or 0) > 0 then
         o.Scopes = { { "friends", "Friends" } }
         o.Scope = "friends"
@@ -23061,8 +21876,9 @@ function Chat:PeopleBrowser(o)
             if click then click(u, refresh) end
         end
     end
-    return P.PeopleBrowser(self, o)
+    return STAGE.Chat_PeopleBrowser_2(self, o)
 end
+Chat.PeopleBrowser = STAGE.Chat_PeopleBrowser_3
 
 local function OnlyFriends(self, list)
     local out, dropped = {}, false
@@ -23072,8 +21888,7 @@ local function OnlyFriends(self, list)
     return out, dropped
 end
 
-P.NewGroup = Chat.NewGroup
-function Chat:NewGroup(pre)
+STAGE.Chat_NewGroup_3 = function(self, pre)
     if type(pre) == "table" then
         local kept, dropped = OnlyFriends(self, pre.uid and { pre } or pre)
         pre = kept
@@ -23082,21 +21897,22 @@ function Chat:NewGroup(pre)
         end
     end
     self._fo73 = (self._fo73 or 0) + 1
-    local ok, err = pcall(P.NewGroup, self, pre)
+    local ok, err = pcall(STAGE.Chat_NewGroup_2, self, pre)
     self._fo73 = self._fo73 - 1
     if not ok then error(err, 0) end
 end
+Chat.NewGroup = STAGE.Chat_NewGroup_3
 
-P.MultiPick = Chat._MultiPick
-function Chat:_MultiPick(o)
+STAGE.Chat__MultiPick_2 = function(self, o)
     if type(o) == "table" and type(o.Preselect) == "table" then
         o.Preselect = OnlyFriends(self, o.Preselect)
     end
     self._fo73 = (self._fo73 or 0) + 1
-    local ok, err = pcall(P.MultiPick, self, o)
+    local ok, err = pcall(STAGE.Chat__MultiPick_1, self, o)
     self._fo73 = self._fo73 - 1
     if not ok then error(err, 0) end
 end
+Chat._MultiPick = STAGE.Chat__MultiPick_2
 
 do
     local loaded = false
@@ -23202,11 +22018,11 @@ function Chat:_P73Header()
     label.Size = UDim2.new(1, -92, 1, 0)
 end
 
-P.RefreshChannel = Chat._RefreshChannel
-function Chat:_RefreshChannel()
-    P.RefreshChannel(self)
+STAGE.Chat__RefreshChannel_8 = function(self)
+    STAGE.Chat__RefreshChannel_7(self)
     pcall(function() self:_P73Header() end)
 end
+Chat._RefreshChannel = STAGE.Chat__RefreshChannel_8
 
 function Chat:_P73Sidebar()
     local sb = self._sb
@@ -23247,17 +22063,16 @@ function Chat:_P73Sidebar()
     end
 end
 
-P.RenderSidebar = Chat._RenderSidebar
-function Chat:_RenderSidebar()
-    P.RenderSidebar(self)
+STAGE.Chat__RenderSidebar_12 = function(self)
+    STAGE.Chat__RenderSidebar_11(self)
     pcall(function() self:_P73Sidebar() end)
 end
+Chat._RenderSidebar = STAGE.Chat__RenderSidebar_12
 
-P.PopMenu = Chat._PopMenu
-function Chat:_PopMenu(spec, anchor)
+STAGE.Chat__PopMenu_7 = function(self, spec, anchor)
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.PopMenu(self, spec, anchor)
+    STAGE.Chat__PopMenu_6(self, spec, anchor)
     if not (spec and spec.Group) then return end
     pcall(function()
         local menu
@@ -23278,10 +22093,10 @@ function Chat:_PopMenu(spec, anchor)
         end
     end)
 end
+Chat._PopMenu = STAGE.Chat__PopMenu_7
 
-P.PaintWelcome = Chat._PaintWelcome
-function Chat:_PaintWelcome()
-    P.PaintWelcome(self)
+STAGE.Chat__PaintWelcome_2 = function(self)
+    STAGE.Chat__PaintWelcome_1(self)
     pcall(function()
         local w = self._wel
         local ch = self.Channels[self.ChIndex]
@@ -23301,6 +22116,7 @@ function Chat:_PaintWelcome()
         end
     end)
 end
+Chat._PaintWelcome = STAGE.Chat__PaintWelcome_2
 
 local function GlyphFix(d)
     if not (d:IsA("TextLabel") and d.Text == "«") then return end
@@ -23362,20 +22178,19 @@ function Chat:_SetGroupIcon(pk, payload)
     end)
 end
 
-P.ClearGroupIcon = Chat.ClearGroupIcon
-function Chat:ClearGroupIcon(ch)
-    P.ClearGroupIcon(self, ch)
+STAGE.Chat_ClearGroupIcon_2 = function(self, ch)
+    STAGE.Chat_ClearGroupIcon_1(self, ch)
     pcall(function() self:_RefreshChannel() end)
 end
+Chat.ClearGroupIcon = STAGE.Chat_ClearGroupIcon_2
 
-P.SyncRooms = Chat._SyncRooms
-function Chat:_SyncRooms(dms, groups)
+STAGE.Chat__SyncRooms_6 = function(self, dms, groups)
     local I = Lib:LoadGroupIcons()
     local keep = {}
     for gid, e in pairs(I) do
         if e.own and (not e.shared or os.time() - (e.at or 0) < 120) then keep[gid] = e end
     end
-    P.SyncRooms(self, dms, groups)
+    STAGE.Chat__SyncRooms_5(self, dms, groups)
     local restored = false
     for gid, e in pairs(keep) do
         if I[gid] ~= e then
@@ -23385,6 +22200,7 @@ function Chat:_SyncRooms(dms, groups)
     end
     if restored then Lib:SaveGroupIcons() end
 end
+Chat._SyncRooms = STAGE.Chat__SyncRooms_6
 
 function Chat:_P73Jump()
     local j = self.Jump
@@ -23436,9 +22252,8 @@ function Chat:_P73Keys()
     end)
 end
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_23 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_22(self, cfg)
     if chat and not chat._p73 then
         chat._p73 = true
         pcall(function() chat:_P73Jump() end)
@@ -23450,6 +22265,7 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_23
 
 end
 -- ===================== end patch 7.3 =====================
@@ -23489,12 +22305,11 @@ do
 end
 
 -- ==================== 2) "Using" row wraps ====================
-P.ShowProfile = Chat.ShowProfile
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_10 = function(self, u)
     if self._noProfileUntil and os.clock() < self._noProfileUntil then return end
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowProfile(self, u)
+    STAGE.Chat_ShowProfile_9(self, u)
     pcall(function()
         local dim
         for _, c in ipairs(Lib.Overlay:GetChildren()) do
@@ -23517,6 +22332,7 @@ function Chat:ShowProfile(u)
         end
     end)
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_10
 
 -- ==================== 3) panel buttons: no background ====================
 function Lib:_P74Chip(b)
@@ -23541,12 +22357,12 @@ function Lib:_P74Chip(b)
     b:Style(b.Active)
 end
 
-P.AddPanelButton = Window._AddPanelButton
-function Window:_AddPanelButton(panel, icon, label, tip)
-    local b = P.AddPanelButton(self, panel, icon, label, tip)
+STAGE.Window__AddPanelButton_3 = function(self, panel, icon, label, tip)
+    local b = STAGE.Window__AddPanelButton_2(self, panel, icon, label, tip)
     pcall(function() Lib:_P74Chip(b) end)
     return b
 end
+Window._AddPanelButton = STAGE.Window__AddPanelButton_3
 
 -- ==================== 4) panels: hidden by default, independent, raise on press ====================
 function Lib:_FinishPanel(panel)
@@ -23554,16 +22370,15 @@ function Lib:_FinishPanel(panel)
     panel:Set(false, true)
 end
 
-P.Place = Lib._Place
-function Lib:_Place(panel, animate)
+STAGE.Lib__Place_2 = function(self, panel, animate)
     local win = self.MainWindow
     if win and win.Dragged and panel and panel.Side and not panel.Moved and not panel._forcePlace then return end
-    return P.Place(self, panel, animate)
+    return STAGE.Lib__Place_1(self, panel, animate)
 end
+Lib._Place = STAGE.Lib__Place_2
 
-P.MakePanel = Lib._MakePanel
-function Lib:_MakePanel(...)
-    local panel, frame = P.MakePanel(self, ...)
+STAGE.Lib__MakePanel_2 = function(self, ...)
+    local panel, frame = STAGE.Lib__MakePanel_1(self, ...)
     local od = panel.Dock
     function panel:Dock(animate)
         self._forcePlace = true
@@ -23573,6 +22388,7 @@ function Lib:_MakePanel(...)
     end
     return panel, frame
 end
+Lib._MakePanel = STAGE.Lib__MakePanel_2
 
 local Frames = {}
 local function Raise(f)
@@ -23595,12 +22411,12 @@ local function Raise(f)
     f.ZIndex = z + 1
 end
 
-P.NewPanel = Lib._NewPanel
-function Lib:_NewPanel(name, frame, startShown)
-    local p = P.NewPanel(self, name, frame, startShown)
+STAGE.Lib__NewPanel_3 = function(self, name, frame, startShown)
+    local p = STAGE.Lib__NewPanel_2(self, name, frame, startShown)
     Frames[#Frames + 1] = frame
     return p
 end
+Lib._NewPanel = STAGE.Lib__NewPanel_3
 
 Lib:Connect(UIS.InputBegan, function(input)
     if not IsPress(input) then return end
@@ -23612,17 +22428,17 @@ Lib:Connect(UIS.InputBegan, function(input)
     if best then Raise(best) end
 end)
 
-P.ChatFs = Chat.SetFullscreen
-function Chat:SetFullscreen(s)
-    P.ChatFs(self, s)
+STAGE.Chat_SetFullscreen_3 = function(self, s)
+    STAGE.Chat_SetFullscreen_2(self, s)
     if s then Raise(self.Frame) end
 end
+Chat.SetFullscreen = STAGE.Chat_SetFullscreen_3
 
-P.WinFs = Window.SetFullscreen
-function Window:SetFullscreen(s)
-    P.WinFs(self, s)
+STAGE.Window_SetFullscreen_2 = function(self, s)
+    STAGE.Window_SetFullscreen_1(self, s)
     if s then Raise(self.Main) end
 end
+Window.SetFullscreen = STAGE.Window_SetFullscreen_2
 
 -- ==================== 5) touch: no keyboard hints ====================
 local function CtrlFix(d)
@@ -23715,7 +22531,7 @@ function Chat:GroupMakeOwner(ch, user)
         end } } })
 end
 
-function Chat:UserMenu(user, anchor)
+STAGE.Chat_UserMenu_2 = function(self, user, anchor)
     local name = tostring(user.display or user.name)
     local items = {
         { Text = "View profile", Callback = function() self:ShowProfile(user) end },
@@ -23740,13 +22556,13 @@ function Chat:UserMenu(user, anchor)
     end
     self:Menu(items, anchor)
 end
+Chat.UserMenu = STAGE.Chat_UserMenu_2
 
 -- mobile: hold a member row to open the same menu
-P.MemberRow = Chat._MemberRow
-function Chat:_MemberRow(parent, e, order)
+STAGE.Chat__MemberRow_2 = function(self, parent, e, order)
     local before = {}
     for _, c in ipairs(parent:GetChildren()) do before[c] = true end
-    P.MemberRow(self, parent, e, order)
+    STAGE.Chat__MemberRow_1(self, parent, e, order)
     pcall(function()
         local row
         for _, c in ipairs(parent:GetChildren()) do
@@ -23771,6 +22587,7 @@ function Chat:_MemberRow(parent, e, order)
         end)
     end)
 end
+Chat._MemberRow = STAGE.Chat__MemberRow_2
 
 -- ==================== 7) markdown ====================
 local MK = {}
@@ -23802,15 +22619,14 @@ local function Ital(s)
     return s:sub(2, -2)
 end
 
-P.Rich = Chat._Rich
-function Chat:_Rich(text, meta)
+STAGE.Chat__Rich_6 = function(self, text, meta)
     text = tostring(text or "")
     local rest = text:match("^" .. ARROW .. " Forwarded from [^\n]*\n?(.*)$")
     if rest then text = rest end
-    if text == "" then return P.Rich(self, "", meta) end
+    if text == "" then return STAGE.Chat__Rich_5(self, "", meta) end
     local hit = text:find("#", 1, true) or text:find(">", 1, true) or text:find("_", 1, true)
         or text:match("^%s*[%-%*] ") or text:find("\n%s*[%-%*] ")
-    if not hit then return P.Rich(self, text, meta) end
+    if not hit then return STAGE.Chat__Rich_5(self, text, meta) end
 
     local stash = {}
     local function Keep(s)
@@ -23852,23 +22668,24 @@ function Chat:_Rich(text, meta)
     text = Ital(text)
     text = text:gsub(S1 .. "(%d+)" .. S2, function(n) return stash[tonumber(n)] end)
 
-    local s = P.Rich(self, text, meta)
+    local s = STAGE.Chat__Rich_5(self, text, meta)
     for m, r in pairs(MdTags()) do
         s = (s:gsub(m, function() return r end))
     end
     return s
 end
+Chat._Rich = STAGE.Chat__Rich_6
 
 -- ==================== 8) hook ====================
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_24 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_23(self, cfg)
     if chat and not chat._p74 then
         chat._p74 = true
         chat._baseMax = 500 -- normal messages may be 500 characters now (worker v2.6.0)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_24
 
 end
 -- ===================== end patch 7.4 =====================
@@ -23886,22 +22703,6 @@ local DOWN_H  = 3     -- line thickness while pressed (px)
 
 -- The library's own SelectSub tweens Under.BackgroundTransparency to 1 on inactive subs, which would
 -- make the hover line invisible. Bars tagged "p75bar" ignore that and only animate their size.
-local PrevTween = Tween
-Tween = function(inst, props, ...)
-    if typeof(inst) == "Instance" and type(props) == "table" and props.BackgroundTransparency ~= nil and inst:GetAttribute("p75bar") then
-        local rest, n = {}, 0
-        for k, v in pairs(props) do
-            if k ~= "BackgroundTransparency" then rest[k] = v n = n + 1 end
-        end
-        if n == 0 then
-            return { Completed = Signal.new(), Cancel = function() end, Play = function() end, Pause = function() end }
-        end
-        props = rest
-    end
-    return PrevTween(inst, props, ...)
-end
-Lib.Tween = Tween
-
 function Lib:_P75Paint(sub)
     local pill, bar = sub.Pill, sub.Under
     if not (pill and pill.Parent and bar and bar.Parent) then return end
@@ -23957,20 +22758,19 @@ function Lib:_P75Sub(sub)
 end
 
 -- new sub-tabs
-P.AddSubTab = Tab.AddSubTab
-function Tab:AddSubTab(name, icon)
-    local sub = P.AddSubTab(self, name, icon)
+STAGE.Tab_AddSubTab_2 = function(self, name, icon)
+    local sub = STAGE.Tab_AddSubTab_1(self, name, icon)
     pcall(function()
         Lib:_P75Sub(sub)
         Lib:_P75Paint(sub)
     end)
     return sub
 end
+Tab.AddSubTab = STAGE.Tab_AddSubTab_2
 
 -- every selection repaints all sub-tabs of that tab (the old active one shrinks, the new one grows)
-P.SelectSub = Tab.SelectSub
-function Tab:SelectSub(sub)
-    P.SelectSub(self, sub)
+STAGE.Tab_SelectSub_3 = function(self, sub)
+    STAGE.Tab_SelectSub_2(self, sub)
     pcall(function()
         for _, s in ipairs(self.Subs) do
             Lib:_P75Sub(s)
@@ -23978,12 +22778,12 @@ function Tab:SelectSub(sub)
         end
     end)
 end
+Tab.SelectSub = STAGE.Tab_SelectSub_3
 
 -- patch 6.6 moves Interface / ESP / Configs / Server into the Profile tab with brand-new pills,
 -- so everything is styled again once the settings tab has been built
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_16 = function(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_15(self, window)
     pcall(function()
         local w = window or self.MainWindow
         for _, t in ipairs(w.Tabs) do
@@ -23995,6 +22795,7 @@ function Lib:BuildSettingsTab(window)
     end)
     return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_16
 
 end
 -- ===================== end patch 7.5 =====================
@@ -24040,8 +22841,7 @@ end
 -- ---------- 1) docked panels stop following the menu ----------
 -- After a panel has been opened once and the user has not dragged it, a "place" request that did not come
 -- from Dock() only fixes its size and keeps it on screen. Its position is left alone.
-P.Place = Lib._Place
-function Lib:_Place(panel, animate)
+STAGE.Lib__Place_3 = function(self, panel, animate)
     if panel and panel.Side and not panel.Moved and not panel._forcePlace and panel._opened75 and not self:LoadPanelFollow() then
         local vp, s = GetViewport(), self.Scale
         local w = math.min(panel.W, (vp.X - 8) / s)
@@ -24054,13 +22854,13 @@ function Lib:_Place(panel, animate)
         panel.Frame.Position = UDim2.fromOffset(x, y)
         return
     end
-    return P.Place(self, panel, animate)
+    return STAGE.Lib__Place_2(self, panel, animate)
 end
+Lib._Place = STAGE.Lib__Place_3
 
 -- ---------- 2) place beside the menu when opened, then float; floating panels ignore the menu's minimize ----------
-P.NewPanel = Lib._NewPanel
-function Lib:_NewPanel(name, frame, startShown)
-    local p = P.NewPanel(self, name, frame, startShown)
+STAGE.Lib__NewPanel_4 = function(self, name, frame, startShown)
+    local p = STAGE.Lib__NewPanel_3(self, name, frame, startShown)
     if name == "Window" then return p end
 
     local oset = p.Set
@@ -24091,12 +22891,12 @@ function Lib:_NewPanel(name, frame, startShown)
     end
     return p
 end
+Lib._NewPanel = STAGE.Lib__NewPanel_4
 
 -- ---------- 3) no snap-back after dragging a panel ----------
 -- The panel header's drag handler calls panel:Dock(true) from OnEnd when you drop it close to the menu.
 -- OnEnd is wrapped to set a flag, and Dock ignores calls made while that flag is set.
-P.MakeDraggable = Lib.MakeDraggable
-function Lib:MakeDraggable(handle, target, opts)
+STAGE.Lib_MakeDraggable_3 = function(self, handle, target, opts)
     local panel = target and Lib.Panels[target.Name]
     if panel and panel.Side and opts and opts.OnEnd and handle.Name == "Head" then
         local oe = opts.OnEnd
@@ -24107,12 +22907,12 @@ function Lib:MakeDraggable(handle, target, opts)
             if not ok then warn("[Aether] panel drag end: " .. tostring(err)) end
         end })
     end
-    return P.MakeDraggable(self, handle, target, opts)
+    return STAGE.Lib_MakeDraggable_2(self, handle, target, opts)
 end
+Lib.MakeDraggable = STAGE.Lib_MakeDraggable_3
 
-P.MakePanel = Lib._MakePanel
-function Lib:_MakePanel(...)
-    local panel, frame = P.MakePanel(self, ...)
+STAGE.Lib__MakePanel_3 = function(self, ...)
+    local panel, frame = STAGE.Lib__MakePanel_2(self, ...)
     local od = panel.Dock
     function panel:Dock(animate)
         if self._inEnd75 then return end
@@ -24120,11 +22920,11 @@ function Lib:_MakePanel(...)
     end
     return panel, frame
 end
+Lib._MakePanel = STAGE.Lib__MakePanel_3
 
 -- ---------- 4) settings toggle ----------
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_17 = function(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_16(self, window)
     pcall(function()
         local w = window or self.MainWindow
         if not w or w._p76 then return end
@@ -24144,6 +22944,7 @@ function Lib:BuildSettingsTab(window)
     end)
     return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_17
 
 end
 -- ===================== end patch 7.6 =====================
@@ -24183,39 +22984,10 @@ end
 
 -- ---------- 2) where a side panel goes ----------
 -- returns width, height (unscaled) and the top-left position in screen pixels
-function Lib:_P77Spot(panel)
-    local win = self.MainWindow
-    local vp, s = GetViewport(), self.Scale
-    local w = math.min(panel.W, (vp.X - 8) / s)
-    local h = math.min(panel.H, (vp.Y - 8) / s)
-    local pw, ph = w * s, h * s
-    local pos = win.Main.Position
-    local ax, ay = pos.X.Offset, pos.Y.Offset
-    local aw = win.W * s
-    local rightX, leftX = ax + aw + 12, ax - 12 - pw
-    local fitsR = rightX + pw <= vp.X - 4
-    local fitsL = leftX >= 4
-    local x
-    if panel.Side == "left" then
-        if fitsL then x = leftX elseif fitsR then x = rightX end
-    else
-        if fitsR then x = rightX elseif fitsL then x = leftX end
-    end
-    if not x then
-        -- no room on either side: take the side with more space, flush with the screen edge
-        local roomR = vp.X - 4 - (ax + aw)
-        local roomL = ax - 4
-        x = (roomR >= roomL) and (vp.X - pw - 4) or 4
-    end
-    x = Clamp(x, 4, math.max(4, vp.X - pw - 4))
-    local y = Clamp(ay, 4, math.max(4, vp.Y - ph - 4))
-    return w, h, Vector2.new(x, y)
-end
 
 -- Only the "real placement" cases are taken over here. The 7.6 floating clamp (panel already opened once,
 -- follow mode off, not forced) still goes down the chain unchanged.
-P.Place = Lib._Place
-function Lib:_Place(panel, animate)
+STAGE.Lib__Place_4 = function(self, panel, animate)
     local win = self.MainWindow
     if panel and panel.Side and not panel.Moved and win and win.Main and win.Main.Parent then
         local follow = self:LoadPanelFollow()
@@ -24234,13 +23006,13 @@ function Lib:_Place(panel, animate)
             return
         end
     end
-    return P.Place(self, panel, animate)
+    return STAGE.Lib__Place_3(self, panel, animate)
 end
+Lib._Place = STAGE.Lib__Place_4
 
 -- ---------- 3) opening a panel puts it on top ----------
-P.NewPanel = Lib._NewPanel
-function Lib:_NewPanel(name, frame, startShown)
-    local p = P.NewPanel(self, name, frame, startShown)
+STAGE.Lib__NewPanel_5 = function(self, name, frame, startShown)
+    local p = STAGE.Lib__NewPanel_4(self, name, frame, startShown)
     if name ~= "Window" then
         local oset = p.Set
         function p:Set(state, instant)
@@ -24257,6 +23029,7 @@ function Lib:_NewPanel(name, frame, startShown)
     end
     return p
 end
+Lib._NewPanel = STAGE.Lib__NewPanel_5
 
 end
 -- ===================== end patch 7.7 =====================
@@ -24331,8 +23104,7 @@ end
 
 -- The menu's move / resize handler calls _Place on every side panel. Snapped panels ride; everything else
 -- goes down the chain exactly as before (7.7 / 7.6 / 7.4).
-P.Place = Lib._Place
-function Lib:_Place(panel, animate)
+STAGE.Lib__Place_5 = function(self, panel, animate)
     local win = self.MainWindow
     if panel and panel.Side and not panel.Moved and win and win.Main and win.Main.Parent then
         local follow = self:LoadPanelFollow()
@@ -24356,34 +23128,13 @@ function Lib:_Place(panel, animate)
             return
         end
     end
-    return P.Place(self, panel, animate)
+    return STAGE.Lib__Place_4(self, panel, animate)
 end
+Lib._Place = STAGE.Lib__Place_5
 
 -- ---------- 3) drop a panel next to the menu = snap ----------
-function Lib:_P78DropSnap(panel)
-    local dist = tonumber(self.PanelSnapDist) or 0
-    local win = self.MainWindow
-    if dist <= 0 or not panel.Moved then return end
-    if not (win and win.Main and win.Main.Parent) or win.Fullscreen then return end
-    local f = panel.Frame
-    local fx, fy = f.Position.X.Offset, f.Position.Y.Offset
-    local pw = f.AbsoluteSize.X
-    local pos = win.Main.Position
-    local ax, ay = pos.X.Offset, pos.Y.Offset
-    local aw = win.W * self.Scale
-    local dR = Vector2.new(fx - (ax + aw + 12), fy - ay).Magnitude
-    local dL = Vector2.new(fx - (ax - 12 - pw), fy - ay).Magnitude
-    local side, best = nil, dist
-    if dR < best then side, best = "R", dR end
-    if dL < best then side, best = "L", dL end
-    if not side then return end
-    panel._pref78 = side
-    panel._inEnd75 = nil -- 7.6 blocks Dock while a drag is ending; this call is intentional
-    panel:Dock(true)     -- Moved = false, hides the Dock button, places + snaps via _Place above
-end
 
-P.MakeDraggable = Lib.MakeDraggable
-function Lib:MakeDraggable(handle, target, opts)
+STAGE.Lib_MakeDraggable_4 = function(self, handle, target, opts)
     local panel = target and Lib.Panels[target.Name]
     if panel and panel.Side and opts and opts.OnEnd and handle.Name == "Head" and not opts._p78 then
         local oe = opts.OnEnd
@@ -24392,8 +23143,9 @@ function Lib:MakeDraggable(handle, target, opts)
             pcall(Lib._P78DropSnap, Lib, panel)
         end })
     end
-    return P.MakeDraggable(self, handle, target, opts)
+    return STAGE.Lib_MakeDraggable_3(self, handle, target, opts)
 end
+Lib.MakeDraggable = STAGE.Lib_MakeDraggable_4
 
 end
 -- ===================== end patch 7.8 =====================
@@ -24578,8 +23330,7 @@ function Lib:_P79Restore()
 end
 
 -- ---------- 2) placement: fixed side per panel ----------
-P.Place = Lib._Place
-function Lib:_Place(panel, animate)
+STAGE.Lib__Place_6 = function(self, panel, animate)
     if self._busy79 then return end -- called by the solver's own resize, the solver places everything itself
     local win = self.MainWindow
     if self.PanelFit ~= false and panel and panel.Side and not panel.Moved and win and win.Main and win.Main.Parent and not win.Fullscreen then
@@ -24591,8 +23342,9 @@ function Lib:_Place(panel, animate)
             if self:_P79Apply(panel, animate) then return end
         end
     end
-    return P.Place(self, panel, animate)
+    return STAGE.Lib__Place_5(self, panel, animate)
 end
+Lib._Place = STAGE.Lib__Place_6
 
 -- ---------- 3) dropping a panel: it only snaps to ITS OWN side ----------
 function Lib:_P78DropSnap(panel)
@@ -24613,9 +23365,8 @@ function Lib:_P78DropSnap(panel)
 end
 
 -- ---------- 4) re-fit when a panel opens / closes, the screen changes or the scale is changed by hand ----------
-P.NewPanel = Lib._NewPanel
-function Lib:_NewPanel(name, frame, startShown)
-    local p = P.NewPanel(self, name, frame, startShown)
+STAGE.Lib__NewPanel_6 = function(self, name, frame, startShown)
+    local p = STAGE.Lib__NewPanel_5(self, name, frame, startShown)
     if name ~= "Window" then
         local oset = p.Set
         function p:Set(state, instant)
@@ -24627,28 +23378,28 @@ function Lib:_NewPanel(name, frame, startShown)
     end
     return p
 end
+Lib._NewPanel = STAGE.Lib__NewPanel_6
 
-P.SetScale = Lib.SetScale
-function Lib:SetScale(s)
+STAGE.Lib_SetScale_2 = function(self, s)
     self._fit79 = nil -- the value you pick becomes the new base
-    P.SetScale(self, s)
+    STAGE.Lib_SetScale_1(self, s)
     self:_P79Schedule()
 end
+Lib.SetScale = STAGE.Lib_SetScale_2
 
-P.AutoFit = Window.AutoFit
-function Window:AutoFit(resetPosition)
+STAGE.Window_AutoFit_3 = function(self, resetPosition)
     Lib._fit79 = nil
-    local r = P.AutoFit(self, resetPosition)
+    local r = STAGE.Window_AutoFit_2(self, resetPosition)
     Lib:_P79Schedule()
     return r
 end
+Window.AutoFit = STAGE.Window_AutoFit_3
 
 Lib:Connect(Lib.Gui:GetPropertyChangedSignal("AbsoluteSize"), function() Lib:_P79Schedule() end)
 
 -- ---------- 5) settings toggle ----------
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_18 = function(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_17(self, window)
     pcall(function()
         local w = window or self.MainWindow
         if not w or w._p79 then return end
@@ -24671,6 +23422,7 @@ function Lib:BuildSettingsTab(window)
     end)
     return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_18
 
 end
 -- ===================== end patch 7.9 =====================
@@ -24738,40 +23490,6 @@ local function Opt(idx, v)
 end
 
 -- ==================== 1) GIFs: worker first ====================
-P.GifFind = Lib._GifFind
-function Lib:_GifFind(q, S)
-    if S.src == nil or S.src == "worker" then
-        local chat = self.ChatObj
-        local d
-        if chat and chat.Request and chat.Config and chat.Config.Url and not chat.Blocked then
-            d = Decode(chat:_Do("/gifs", { q = q, pos = S.wpos or "", fmt = self:LoadMediaPrefs().Format }))
-        end
-        if d and d.ok and type(d.results) == "table" and #d.results > 0 then
-            local out, seen = {}, {}
-            for _, r in ipairs(d.results) do
-                local v = type(r.v) == "string" and CleanUrl(r.v) or nil
-                if v and SafeUrl(v) and not seen[v] then
-                    seen[v] = true
-                    local t = type(r.thumb) == "string" and r.thumb ~= "" and CleanUrl(r.thumb) or nil
-                    if t and not SafeUrl(t) then t = nil end
-                    out[#out + 1] = { k = "gif", v = v, thumb = t, w = tonumber(r.w), h = tonumber(r.h),
-                        title = (type(r.title) == "string" and r.title ~= "") and r.title or nil }
-                end
-            end
-            if #out > 0 then
-                S.src = "worker"
-                S.wpos = type(d.next) == "string" and d.next or ""
-                S.more = S.wpos ~= ""
-                return out, S.more
-            end
-        end
-        if S.src == "worker" then
-            S.more = false
-            return {}, false
-        end
-    end
-    return P.GifFind(self, q, S)
-end
 
 -- thumbnails: direct fetch for png/jpg, otherwise the relay (/gifthumb turns a GIF into a PNG)
 function Lib:MediaThumb(chat, url, cb)
@@ -24843,20 +23561,6 @@ function Lib:MediaFile(url, cb)
 end
 
 -- executors that can't show local files: a plain card instead of a dead X
-P.MediaCard = Chat._MediaCard
-function Chat:_MediaCard(parent, e, dw, dh, order, o)
-    local holder, c = P.MediaCard(self, parent, e, dw, dh, order, o)
-    pcall(function()
-        if not HasAssets() then
-            c.err = true
-            c.thumb.Visible = false
-            c.play.Visible = false
-            holder.Text = "GIF  ·  tap to open"
-            holder.TextSize = 12
-        end
-    end)
-    return holder, c
-end
 
 -- ==================== 2) cursor calibration ====================
 local calTick = 0
@@ -25150,15 +23854,15 @@ pcall(function()
     if env and env.__AetherUI == Lib then env.__AetherUI = Handle end
 end)
 
-P.Unload = Lib.Unload
-function Lib:Unload()
+STAGE.Lib_Unload_4 = function(self)
     pcall(function()
         local env = getgenv and getgenv()
         if env and env.__AetherUI == Handle then env.__AetherUI = nil end
     end)
     pcall(function() if self._lrn81 then self._lrn81:Destroy() end end)
-    return P.Unload(self)
+    return STAGE.Lib_Unload_3(self)
 end
+Lib.Unload = STAGE.Lib_Unload_4
 
 -- ==================== 5) groupbox hover line + duplicate cleanup ====================
 function Lib:_P81Box(box)
@@ -25178,12 +23882,12 @@ function Lib:_P81Box(box)
     head.InputEnded:Connect(function(i) if IsPress(i) then down = false Paint() end end)
 end
 
-P.AddGroupbox = SubTab.AddGroupbox
-function SubTab:AddGroupbox(name, side, opts)
-    local box = P.AddGroupbox(self, name, side, opts)
+STAGE.SubTab_AddGroupbox_5 = function(self, name, side, opts)
+    local box = STAGE.SubTab_AddGroupbox_4(self, name, side, opts)
     pcall(Lib._P81Box, Lib, box)
     return box
 end
+SubTab.AddGroupbox = STAGE.SubTab_AddGroupbox_5
 
 local function BuiltinTab(t) return t.Name == "Profile" or t.Name == "Settings" end
 
@@ -25273,22 +23977,9 @@ function Lib:_P81MoveChat(w)
             end
         end
     end
-    local sb = self.Options.StatusBarOn
-    if sb and sb.Row and menuGb then
-        DropEntry(w, sb)
-        sb.Row.Parent = menuGb.Container
-        sb.Row.LayoutOrder = menuGb:_NextOrder()
-        table.insert(menuGb.Entries, { row = sb.Row, obj = sb, name = "Status bar (main window)", text = "status bar (main window)" })
-    end
-    for _, g in ipairs(chatGbs) do
-        g:SetVisible(false)
-        g.Entries = {}
-    end
-    local rr = self.Options.RoomyRows
-    if rr and rr.Row then
-        rr.Row.Visible = false
-        DropEntry(w, rr)
-    end
+    -- Status-bar toggle is created natively inside the Menu groupbox (7.0 block);
+    -- the hub "Chat look" groupbox and "Roomy rows" row are no longer built at all,
+    -- so nothing to hide or move here anymore.
     if appGb then
         appGb:AddButtonRow({
             { Text = "Calibrate cursor", Func = function() Lib:CalibrateCursor() end },
@@ -25297,9 +23988,8 @@ function Lib:_P81MoveChat(w)
     end
 end
 
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_19 = function(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_18(self, window)
     local w = window or self.MainWindow
     pcall(function()
         if w and not w._p81 then
@@ -25310,6 +24000,7 @@ function Lib:BuildSettingsTab(window)
     pcall(Lib._P81Sweep, Lib)
     return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_19
 
 -- ---- cards inside Chat > User Settings ----
 local function SHead(stack, text, order)
@@ -25510,9 +24201,8 @@ local function Inject(chat, d)
     end
 end
 
-P.OpenSettings = Chat.OpenSettings
-function Chat:OpenSettings(page)
-    P.OpenSettings(self, page)
+STAGE.Chat_OpenSettings_5 = function(self, page)
+    STAGE.Chat_OpenSettings_4(self, page)
     local root = self._set
     if root and root.Parent and not root:GetAttribute("p81") then
         root:SetAttribute("p81", true)
@@ -25523,11 +24213,11 @@ function Chat:OpenSettings(page)
         end)
     end
 end
+Chat.OpenSettings = STAGE.Chat_OpenSettings_5
 
 -- ==================== 7) window hook ====================
-P.CreateWindow = Lib.CreateWindow
-function Lib:CreateWindow(cfg)
-    local win = P.CreateWindow(self, cfg)
+STAGE.Lib_CreateWindow_10 = function(self, cfg)
+    local win = STAGE.Lib_CreateWindow_9(self, cfg)
     pcall(function()
         local env = getgenv and getgenv()
         if env then
@@ -25541,6 +24231,7 @@ function Lib:CreateWindow(cfg)
     task.delay(4, function() if not Lib.Unloaded then pcall(Lib._P81Sweep, Lib) end end)
     return win
 end
+Lib.CreateWindow = STAGE.Lib_CreateWindow_10
 
 end
 -- ===================== end patch 8.1 =====================
@@ -25551,20 +24242,20 @@ do
 local P = {}
 Lib.Version = "8.2.0"
 
-P.Unload = Lib.Unload
-function Lib:Unload()
+STAGE.Lib_Unload_5 = function(self)
     if self._creating82 then return end
-    return P.Unload(self)
+    return STAGE.Lib_Unload_4(self)
 end
+Lib.Unload = STAGE.Lib_Unload_5
 
-P.CreateWindow = Lib.CreateWindow
-function Lib:CreateWindow(cfg)
+STAGE.Lib_CreateWindow_11 = function(self, cfg)
     self._creating82 = true
-    local ok, res = pcall(P.CreateWindow, self, cfg)
+    local ok, res = pcall(STAGE.Lib_CreateWindow_10, self, cfg)
     self._creating82 = nil
     if not ok then error(res, 0) end
     return res
 end
+Lib.CreateWindow = STAGE.Lib_CreateWindow_11
 
 end
 -- ===================== end patch 8.2 =====================
@@ -25692,25 +24383,6 @@ Lib.Anim = {}
 do
     local loaded, tick = false, 0
     local function Path() return Lib.ConfigFolder .. "/animart.json" end
-    function Lib:LoadAnim()
-        if loaded then return self.Anim end
-        loaded = true
-        if FsOk() then
-            pcall(function()
-                local p = Path()
-                if not isfile(p) then return end
-                local d = HttpService:JSONDecode(readfile(p))
-                if type(d) ~= "table" then return end
-                for k in pairs(KINDS) do
-                    local e = d[k]
-                    if type(e) == "table" and type(e.file) == "string" and #e.file < 200 and isfile(e.file) then
-                        self.Anim[k] = { v = type(e.v) == "string" and e.v or "", file = e.file }
-                    end
-                end
-            end)
-        end
-        return self.Anim
-    end
     function Lib:SaveAnim()
         if not FsOk() then return end
         tick = tick + 1
@@ -25745,48 +24417,6 @@ end
 
 -- ==================== GIF search (worker /gifs) ====================
 -- returns list of { k = "gif", v = videoUrl, thumb, w, h, title }, more
-function Lib:_GifFind(q, S)
-    q = Trim(q or "")
-    S = S or {}
-    -- a pasted link
-    local direct = q:match("^https://%S+$")
-    if direct then
-        local u = CleanUrl(direct)
-        local h = HostOf(u)
-        if h and (h == "giphy.com" or h:sub(-10) == ".giphy.com") then
-            local path = u:match("^https://[^/]+/(.+)$") or ""
-            local last = path:match("([^/]+)$") or ""
-            local id
-            if path:find("^gifs/") or path:find("^embed/") then id = last:match("%-([%w]+)$") or last
-            elseif path:find("^media/") then id = path:match("^media/([%w]+)") end
-            if id and id ~= "" then u = "https://media.giphy.com/media/" .. id .. "/giphy.mp4" end
-        end
-        local l = u:lower()
-        if SafeUrl(u) and (l:find("%.mp4") or l:find("%.webm")) then
-            S.more = false
-            return { { k = "gif", v = u, w = 0, h = 0, title = "Pasted link" } }, false
-        end
-    end
-    local chat = self.ChatObj
-    if not (chat and chat.Request and chat.Config and chat.Config.Url and not chat.Blocked) then S.more = false return {}, false end
-    local d = Decode(chat:_Do("/gifs", { q = q, pos = S.wpos or "", fmt = self:LoadMediaPrefs().Format }))
-    local out, seen = {}, {}
-    if d and d.ok and type(d.results) == "table" then
-        for _, r in ipairs(d.results) do
-            local v = type(r.v) == "string" and CleanUrl(r.v) or nil
-            if v and SafeUrl(v) and not seen[v] then
-                seen[v] = true
-                local t = type(r.thumb) == "string" and r.thumb ~= "" and CleanUrl(r.thumb) or nil
-                if t and not SafeUrl(t) then t = nil end
-                out[#out + 1] = { k = "gif", v = v, thumb = t, w = tonumber(r.w), h = tonumber(r.h),
-                    title = (type(r.title) == "string" and r.title ~= "") and r.title or nil }
-            end
-        end
-    end
-    S.wpos = (d and type(d.next) == "string") and d.next or ""
-    S.more = S.wpos ~= "" and #out > 0
-    return out, S.more
-end
 
 local function ImgThumb(chat, r, cb)
     if not HasAssets() then return end
@@ -25858,106 +24488,13 @@ local function CardPlay(c, on)
     end
 end
 
-function Lib:_MediaTick()
-    local vis = {}
-    for i = #Cards, 1, -1 do
-        local c = Cards[i]
-        if not c.holder.Parent then
-            table.remove(Cards, i)
-        elseif not c.err and Vis(c.holder) and InView(c.holder) then
-            vis[#vis + 1] = c
-        end
-    end
-    table.sort(vis, function(a, b) return a.holder.AbsolutePosition.Y > b.holder.AbsolutePosition.Y end)
-    local want, n = {}, 0
-    local auto = self:LoadMediaPrefs().Autoplay
-    for _, c in ipairs(vis) do
-        if c.manual == true then want[c] = true
-        elseif c.manual == nil and auto and n < MAXPLAY then want[c] = true n = n + 1 end
-    end
-    for _, c in ipairs(Cards) do CardPlay(c, want[c] == true) end
-end
 
-function Chat:_MediaCard(parent, e, dw, dh, order)
-    local holder = New("TextButton", { Name = "MediaCard", Text = "GIF", TextSize = 12, Size = UDim2.fromOffset(dw, dh), LayoutOrder = order or 3,
-        BackgroundTransparency = 0, ClipsDescendants = true, Theme = { BackgroundColor3 = "Bg", TextColor3 = "Dim" }, Parent = parent })
-    Corner(holder, 8)
-    local c = { holder = holder, url = e.v }
-    c.thumb = New("ImageLabel", { Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, Visible = false, ZIndex = 2, Parent = holder })
-    Corner(c.thumb, 8)
-    pcall(function()
-        local cg = Instance.new("CanvasGroup")
-        cg.Name, cg.BackgroundTransparency, cg.BorderSizePixel, cg.Visible, cg.ZIndex = "VideoLayer", 1, 0, false, 3
-        cg.Size = UDim2.fromScale(1, 1)
-        cg.Parent = holder
-        local cr = Instance.new("UICorner")
-        cr.CornerRadius = UDim.new(0, 8)
-        cr.Parent = cg
-        local vf = Instance.new("VideoFrame")
-        vf.BackgroundTransparency, vf.BorderSizePixel, vf.Size, vf.Looped, vf.Volume = 1, 0, UDim2.fromScale(1, 1), true, 0
-        vf.Parent = cg
-        c.cg, c.vf = cg, vf
-    end)
-    c.play = New("Frame", { Size = UDim2.fromOffset(34, 34), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        BackgroundTransparency = 0.35, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 5, Parent = holder })
-    Corner(c.play, 17)
-    New("TextLabel", { Text = "▶", TextSize = 14, Size = UDim2.fromScale(1, 1), TextColor3 = WHITE, ZIndex = 6, Parent = c.play })
-    local tag = New("TextLabel", { Text = "GIF", Font = Lib.FontBold, TextSize = 9, Size = UDim2.fromOffset(24, 12), AnchorPoint = Vector2.new(0, 1),
-        Position = UDim2.new(0, 4, 1, -4), BackgroundTransparency = 0.2, TextColor3 = WHITE, BackgroundColor3 = Lib.Theme.Accent, ZIndex = 6, Parent = holder })
-    Corner(tag, 3)
-    c.msg = New("TextLabel", { Text = "Can't play here · tap to copy link", TextSize = 10, Size = UDim2.new(1, -8, 0, 14), AnchorPoint = Vector2.new(0, 1),
-        Position = UDim2.new(0, 4, 1, -4), Visible = false, BackgroundTransparency = 0.3, BackgroundColor3 = Color3.new(0, 0, 0), TextColor3 = WHITE, ZIndex = 7, Parent = holder })
-    Corner(c.msg, 3)
-    holder.Activated:Connect(function()
-        if c.err then Copy(tostring(e.v), "GIF link") return end
-        c.manual = not c.playing
-        pcall(Lib._MediaTick, Lib)
-    end)
-    Cards[#Cards + 1] = c
-    if not (c.vf and HasAssets()) then CardErr(c) end
-    Lib:MediaThumb(self, e.thumb or e.v, function(a)
-        if c.thumb.Parent then c.thumb.Image, c.thumb.Visible, holder.Text = a, true, "" end
-    end)
-    return holder, c
-end
 
 -- ==================== animated art layers (video on top of an image) ====================
 local Layers = {}
 
-function Lib:_P83Paint(kind, L)
-    local host = L.host
-    if not (host and host.Parent) then return end
-    local A = self:LoadAnim()[kind]
-    local asset = A and A.file and CustomAsset(A.file)
-    if not asset then
-        if L.cg then L.cg:Destroy() L.cg, L.vf, L.cr, L.asset = nil, nil, nil, nil end
-        return
-    end
-    if not (L.cg and L.cg.Parent) then
-        local ok = pcall(function()
-            local cg = Instance.new("CanvasGroup")
-            cg.Name, cg.BackgroundTransparency, cg.BorderSizePixel, cg.Active = "AnimLayer", 1, 0, false
-            cg.Size = UDim2.fromScale(1, 1)
-            cg.ZIndex = L.o.under and 0 or (kind == "banner" and host.ZIndex + 2 or host.ZIndex)
-            cg.Parent = host
-            local cr = Instance.new("UICorner")
-            cr.Parent = cg
-            local vf = Instance.new("VideoFrame")
-            vf.Name, vf.BackgroundTransparency, vf.BorderSizePixel = "Anim", 1, 0
-            vf.Size, vf.Looped, vf.Volume = UDim2.fromScale(1, 1), true, 0
-            vf.Parent = cg
-            L.cg, L.vf, L.cr = cg, vf, cr
-        end)
-        if not ok then return end
-    end
-    if L.asset ~= asset then
-        L.asset = asset
-        L.vf.Video = asset
-    end
-    L.vf.Playing = true
-end
 
-function Lib:_P83Mount(kind, host, o)
+STAGE.Lib__P83Mount_1 = function(self, kind, host, o)
     if not host then return nil end
     local list = Layers[kind]
     if not list then list = {} Layers[kind] = list end
@@ -25970,6 +24507,7 @@ function Lib:_P83Mount(kind, host, o)
     pcall(self._P83Paint, self, kind, L)
     return L
 end
+Lib._P83Mount = STAGE.Lib__P83Mount_1
 
 function Lib:_P83Stats()
     local S = self._animStats
@@ -26001,31 +24539,6 @@ function Lib:_P83Sync(kind)
     self:_P83Stats()
 end
 
-function Lib:SetAnim(kind, r, after)
-    if not KINDS[kind] then return end
-    local A = self:LoadAnim()
-    if not r then
-        if A[kind] then A[kind] = nil self:SaveAnim() end
-        self:_P83Sync(kind)
-        return
-    end
-    if not HasAssets() then
-        self:Notify({ Title = "GIF", Text = "Your executor can't load video files, so GIFs can't be used here.", Type = "warn", Duration = 5 })
-        return
-    end
-    self:Notify({ Title = "GIF", Text = "Downloading...", Type = "info", Duration = 2 })
-    self:MediaFile(r.v, function(path)
-        if not path then
-            Lib:Notify({ Title = "GIF", Text = "Couldn't download that GIF. Try the other video format in Media settings.", Type = "error", Duration = 5 })
-            return
-        end
-        A[kind] = { v = r.v, file = path }
-        Lib:SaveAnim()
-        Lib:_P83Sync(kind)
-        Lib:Notify({ Title = "GIF", Text = "Your " .. KINDS[kind] .. " is now animated.", Type = "success", Duration = 3 })
-        if after then Safe(after) end
-    end)
-end
 
 -- one heartbeat: pauses hidden layers, follows corner radius, applies background strength, ticks the chat cards
 do
@@ -26054,122 +24567,6 @@ do
 end
 
 -- ==================== search browser (used by the sub-tab and the pop-up) ====================
-function Chat:_MediaBrowser(parent, o)
-    local chat, z = self, o.Z or 2
-    local st = { tab = o.tab or "gif", q = "", page = 1, gen = 0, S = {} }
-    local top = New("Frame", { Size = UDim2.new(1, 0, 0, H(28)), BackgroundTransparency = 1, ZIndex = z, Parent = parent })
-    local boxF = New("Frame", { Size = UDim2.new(1, -76, 1, 0), BackgroundTransparency = 0, ZIndex = z, Theme = { BackgroundColor3 = "Field" }, Parent = top })
-    Corner(boxF, 5) Stroke(boxF, "Stroke", 1, 0.3)
-    local box = New("TextBox", { Text = "", PlaceholderText = "", PlaceholderColor3 = Lib.Theme.Dim, TextSize = 13, Size = UDim2.new(1, -16, 1, 0),
-        Position = UDim2.fromOffset(8, 0), TextXAlignment = LEFT, ZIndex = z + 1, Parent = boxF })
-    local go = New("TextButton", { Text = "Search", TextSize = 12, Size = UDim2.fromOffset(70, H(28)), AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0),
-        BackgroundTransparency = 0, ZIndex = z, Theme = { BackgroundColor3 = "Accent", TextColor3 = "OnAccent" }, Parent = top })
-    Corner(go, 5)
-    local chipBar = New("Frame", { Size = UDim2.new(1, 0, 0, H(24)), Position = UDim2.fromOffset(0, H(28) + 6), BackgroundTransparency = 1, ZIndex = z, Parent = parent })
-    List(chipBar, 4, Enum.FillDirection.Horizontal)
-    local chips, Run = {}, nil
-    local function Paint()
-        for k, b in pairs(chips) do
-            local on = k == st.tab
-            b.BackgroundColor3 = on and Lib.Theme.Accent or Lib.Theme.Field
-            b.TextColor3 = on and Lib.KnobOn() or Lib.Theme.SubText
-        end
-        box.PlaceholderText = st.tab == "gif" and "Search GIFs, or paste a Tenor / Giphy link..." or "Search images..."
-    end
-    for i, d in ipairs({ { "gif", "GIFs" }, { "img", "Images" } }) do
-        local b = New("TextButton", { Text = d[2], TextSize = 11, AutomaticSize = X, Size = UDim2.fromOffset(0, H(24)), LayoutOrder = i, BackgroundTransparency = 0,
-            ZIndex = z, Parent = chipBar })
-        Corner(b, 12) Pad(b, 12, 0, 12, 0)
-        chips[d[1]] = b
-        b.Activated:Connect(function()
-            st.tab = d[1]
-            Paint()
-            Run(1)
-        end)
-    end
-    local gtop = H(28) + 6 + H(24) + 6
-    local grid = New("ScrollingFrame", { Size = UDim2.new(1, 0, 1, -(gtop + 18)), Position = UDim2.fromOffset(0, gtop), AutomaticCanvasSize = Y, ScrollBarThickness = 3,
-        ZIndex = z, Parent = parent })
-    New("UIGridLayout", { CellSize = UDim2.fromOffset(o.Cell or 88, o.Cell or 88), CellPadding = UDim2.fromOffset(5, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = grid })
-    local status = New("TextLabel", { Text = "", TextSize = 10, Size = UDim2.new(1, 0, 0, 14), AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
-        TextXAlignment = LEFT, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = z, Theme = { TextColor3 = "Dim" }, Parent = parent })
-
-    local function Tile(r, order)
-        local b = New("TextButton", { Text = "", LayoutOrder = order, BackgroundTransparency = 0, ZIndex = z + 1, Theme = { BackgroundColor3 = "Field" }, Parent = grid })
-        Corner(b, 6)
-        local pic = New("ImageLabel", { Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, ZIndex = z + 2, Parent = b })
-        Corner(pic, 6)
-        if r.k == "gif" then
-            local tag = New("TextLabel", { Text = "GIF", Font = Lib.FontBold, TextSize = 9, Size = UDim2.fromOffset(24, 12), AnchorPoint = Vector2.new(1, 1),
-                Position = UDim2.new(1, -3, 1, -3), BackgroundTransparency = 0.2, TextColor3 = WHITE, BackgroundColor3 = Lib.Theme.Accent, ZIndex = z + 3, Parent = b })
-            Corner(tag, 3)
-        end
-        if r.title then Lib:AddTooltip(b, Short(r.title, 60)) end
-        task.spawn(function()
-            task.wait(((order - 1) % 12) * 0.05)
-            if not pic.Parent then return end
-            if r.k == "gif" then
-                Lib:MediaThumb(chat, r.thumb or r.v, function(a) if pic.Parent then pic.Image = a end end)
-            else
-                ImgThumb(chat, r, function(a) if pic.Parent then pic.Image = a end end)
-            end
-        end)
-        b.Activated:Connect(function() o.onPick(r, b) end)
-    end
-
-    Run = function(page)
-        st.gen = st.gen + 1
-        local gen = st.gen
-        st.page = page
-        if page == 1 then
-            st.S = {}
-            for _, c in ipairs(grid:GetChildren()) do if not c:IsA("UIGridLayout") then c:Destroy() end end
-        else
-            local m = grid:FindFirstChild("More")
-            if m then m:Destroy() end
-        end
-        status.Text = "Searching..."
-        local tab, q = st.tab, st.q
-        task.spawn(function()
-            local list, more = {}, false
-            if tab == "gif" then
-                list, more = Lib:_GifFind(q, st.S)
-            elseif q ~= "" then
-                local d = Decode(chat:_Do("/search", { q = q, page = page, gif = "0" }))
-                if gen ~= st.gen or not parent.Parent then return end
-                if not (d and d.ok) then status.Text = (d and d.error) or "Search failed. Is your worker updated?" return end
-                for _, r in ipairs(d.results or {}) do
-                    if not r.gif and not tostring(r.url or ""):lower():find("%.gif%f[%W]") then
-                        list[#list + 1] = { k = "img", id = r.id, url = r.url, thumb = r.thumb, title = r.title }
-                    end
-                end
-                more = d.more and true or false
-            end
-            if gen ~= st.gen or not parent.Parent then return end
-            for i, r in ipairs(list) do Tile(r, (page - 1) * 1000 + i) end
-            if #list == 0 and page == 1 then
-                status.Text = q == "" and "Type something and press Enter." or (tab == "gif" and "No GIFs found (does your worker have /gifs?)." or "No results.")
-            else
-                status.Text = "Click one to choose what to do with it."
-            end
-            if more and #list > 0 then
-                local mb = New("TextButton", { Name = "More", Text = "More results", TextSize = 12, LayoutOrder = page * 1000 + 999, BackgroundTransparency = 0, ZIndex = z + 1,
-                    Theme = { BackgroundColor3 = "Field", TextColor3 = "Accent" }, Parent = grid })
-                Corner(mb, 6)
-                mb.Activated:Connect(function() Run(page + 1) end)
-            end
-        end)
-    end
-    local function Go()
-        st.q = Trim(box.Text)
-        Run(1)
-    end
-    go.Activated:Connect(Go)
-    box.FocusLost:Connect(function(enter) if enter then Go() end end)
-    Paint()
-    if o.autorun ~= false then Run(1) end
-    return { Box = box, Run = Run }
-end
 
 -- ==================== using a result ====================
 function Chat:_MediaUse(kind, r, after)
@@ -26263,26 +24660,25 @@ function Chat:_PlusMenu(anchor)
     self:_PopMenu({ Sections = { sec } }, anchor)
 end
 
-P.PickSearch = Chat.PickSearch
-function Chat:PickSearch()
+STAGE.Chat_PickSearch_5 = function(self)
     if not (self._artPick or self._bgPick or self._iconPick) then
         self:MediaModal("send", "gif")
         return
     end
-    return P.PickSearch(self)
+    return STAGE.Chat_PickSearch_4(self)
 end
+Chat.PickSearch = STAGE.Chat_PickSearch_5
 
-P.LoadPreview = Chat.LoadPreview
-function Chat:LoadPreview(parent, url, order)
+STAGE.Chat_LoadPreview_3 = function(self, parent, url, order)
     local l = tostring(url):lower()
     if HostOk(url) and (l:find("%.webm") or l:find("%.mp4") or l:find("%.gif")) then return end
-    return P.LoadPreview(self, parent, url, order)
+    return STAGE.Chat_LoadPreview_2(self, parent, url, order)
 end
+Chat.LoadPreview = STAGE.Chat_LoadPreview_3
 
-P.AddMessage = Chat.AddMessage
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_12 = function(self, msg)
     local last = self.Items[#self.Items]
-    local res = P.AddMessage(self, msg)
+    local res = STAGE.Chat_AddMessage_11(self, msg)
     local item = self.Items[#self.Items]
     local meta = item and item ~= last and self.Meta[item]
     if meta and meta.msg == msg and not meta.isCard then
@@ -26305,6 +24701,7 @@ function Chat:AddMessage(msg)
     end
     return res
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_12
 
 -- ==================== profile picture / banner / background menus get the GIF entries ====================
 local function WithExtra(self, extra, run)
@@ -26318,49 +24715,48 @@ local function WithExtra(self, extra, run)
     if not ok then error(err, 0) end
 end
 
-P.ChooseArt = Chat.ChooseArt
-function Chat:ChooseArt(kind, anchor, after)
+STAGE.Chat_ChooseArt_3 = function(self, kind, anchor, after)
     WithExtra(self, function(items)
         table.insert(items, 1, { Text = "Search GIFs & images...", Callback = function() self:MediaModal(kind, "gif", after) end })
         if Lib:LoadAnim()[kind] then
             items[#items + 1] = { Text = "Remove animation", Danger = true, Callback = function() Lib:SetAnim(kind, nil) if after then Safe(after) end end }
         end
-    end, function() P.ChooseArt(self, kind, anchor, after) end)
+    end, function() STAGE.Chat_ChooseArt_2(self, kind, anchor, after) end)
 end
+Chat.ChooseArt = STAGE.Chat_ChooseArt_3
 
-P.ChooseBg = Chat.ChooseBg
-function Chat:ChooseBg(target, anchor, after)
+STAGE.Chat_ChooseBg_2 = function(self, target, anchor, after)
     WithExtra(self, function(items)
         table.insert(items, 1, { Text = "Search GIFs & images...", Callback = function() self:MediaModal(target, "gif", after) end })
         if Lib:LoadAnim()[target] then
             items[#items + 1] = { Text = "Remove animation", Danger = true, Callback = function() Lib:SetAnim(target, nil) if after then Safe(after) end end }
         end
-    end, function() P.ChooseBg(self, target, anchor, after) end)
+    end, function() STAGE.Chat_ChooseBg_1(self, target, anchor, after) end)
 end
+Chat.ChooseBg = STAGE.Chat_ChooseBg_2
 
 -- ==================== mount the layers where your picture / banner / backgrounds are drawn ====================
-P.UpdateUserPanel = Chat._UpdateUserPanel
-function Chat:_UpdateUserPanel()
-    P.UpdateUserPanel(self)
+STAGE.Chat__UpdateUserPanel_4 = function(self)
+    STAGE.Chat__UpdateUserPanel_3(self)
     pcall(function()
         local u = self._up
         local av = u and u.name and u.name.Parent and u.name.Parent:FindFirstChildWhichIsA("ImageLabel")
         if av then Lib:_P83Mount("pfp", av, {}) end
     end)
 end
+Chat._UpdateUserPanel = STAGE.Chat__UpdateUserPanel_4
 
-P.ApplyMyArt = Chat._ApplyMyArt
-function Chat:_ApplyMyArt(item)
-    P.ApplyMyArt(self, item)
+STAGE.Chat__ApplyMyArt_2 = function(self, item)
+    STAGE.Chat__ApplyMyArt_1(self, item)
     pcall(function()
         local av = item and item:FindFirstChild("Avatar")
         if av and av:IsA("ImageButton") and av.Active then Lib:_P83Mount("pfp", av, {}) end
     end)
 end
+Chat._ApplyMyArt = STAGE.Chat__ApplyMyArt_2
 
-P.ProfilePreview = Chat._ProfilePreview
-function Chat:_ProfilePreview(parent, order)
-    local card = P.ProfilePreview(self, parent, order)
+STAGE.Chat__ProfilePreview_3 = function(self, parent, order)
+    local card = STAGE.Chat__ProfilePreview_2(self, parent, order)
     pcall(function()
         for _, c in ipairs(card:GetChildren()) do
             if c:IsA("ImageLabel") and c.Size == UDim2.fromOffset(76, 76) then Lib:_P83Mount("pfp", c, {})
@@ -26369,12 +24765,12 @@ function Chat:_ProfilePreview(parent, order)
     end)
     return card
 end
+Chat._ProfilePreview = STAGE.Chat__ProfilePreview_3
 
-P.ShowProfile = Chat.ShowProfile
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_11 = function(self, u)
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowProfile(self, u)
+    STAGE.Chat_ShowProfile_10(self, u)
     pcall(function()
         if tonumber(type(u) == "table" and u.uid) ~= LocalPlayer.UserId then return end
         local dim
@@ -26398,20 +24794,20 @@ function Chat:ShowProfile(u)
         end
     end)
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_11
 
-P.ApplyChatBg = Lib.ApplyChatBg
-function Lib:ApplyChatBg()
-    P.ApplyChatBg(self)
+STAGE.Lib_ApplyChatBg_4 = function(self)
+    STAGE.Lib_ApplyChatBg_3(self)
     local c = self.ChatObj
     if c and c.List and self:LoadAnim().chat then
         c.List.BackgroundTransparency = 0.45
         if c._sb then c._sb.card.BackgroundTransparency = 0.45 end
     end
 end
+Lib.ApplyChatBg = STAGE.Lib_ApplyChatBg_4
 
-P.BuildBuiltins = Window.BuildBuiltins
-function Window:BuildBuiltins()
-    P.BuildBuiltins(self)
+STAGE.Window_BuildBuiltins_3 = function(self)
+    STAGE.Window_BuildBuiltins_2(self)
     pcall(function()
         Lib:LoadAnim()
         Lib:LoadMediaPrefs()
@@ -26420,10 +24816,10 @@ function Window:BuildBuiltins()
         if self.Avatar then Lib:_P83Mount("pfp", self.Avatar, { hide = function() return self.NameHidden end }) end
     end)
 end
+Window.BuildBuiltins = STAGE.Window_BuildBuiltins_3
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_25 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_24(self, cfg)
     if chat and not chat._p83 then
         chat._p83 = true
         pcall(function()
@@ -26436,6 +24832,7 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_25
 
 -- ==================== the Media sub-tab (Profile tab) ====================
 function Lib:_P83BuildSub(w)
@@ -26486,9 +24883,8 @@ function Lib:_P83BuildSub(w)
     end })
 end
 
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_20 = function(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_19(self, window)
     local w = window or self.MainWindow
     if w and not w._p83 then
         w._p83 = true
@@ -26496,6 +24892,7 @@ function Lib:BuildSettingsTab(window)
     end
     return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_20
 
 end
 -- ===================== end patch 8.3 =====================
@@ -26738,81 +25135,6 @@ Prov.t1 = { name = "Tenor v1", run = function(term, fmt, pos)
     return out, (#out > 0 and d.next and d.next ~= "0") and tostring(d.next) or ""
 end }
 
-function Lib:_GifFind(q, S)
-    S = S or {}
-    q = Trim(q or "")
-    S.err = nil
-    if q == "" then S.more = false return {}, false end
-
-    -- a pasted tenor / giphy link
-    local direct = q:match("^https://%S+$")
-    if direct then
-        local u = CleanUrl(direct)
-        local h = HostOf(u)
-        if h and (h == "giphy.com" or h:sub(-10) == ".giphy.com") then
-            local path = u:match("^https://[^/]+/(.+)$") or ""
-            local last = path:match("([^/]+)$") or ""
-            local id
-            if path:find("^gifs/") or path:find("^embed/") then id = last:match("%-([%w]+)$") or last
-            elseif path:find("^media/") then id = path:match("^media/([%w]+)") end
-            if id and id ~= "" then u = "https://media.giphy.com/media/" .. id .. "/giphy.mp4" end
-        end
-        local l = u:lower()
-        if SafeUrl(u) and (l:find("%.mp4") or l:find("%.webm")) then
-            S.more = false
-            return { { k = "gif", v = u, thumb = StillFor(u), w = 0, h = 0, title = "Pasted link" } }, false
-        end
-    end
-
-    local fmt = self:LoadMediaPrefs().Format
-    local errs = {}
-
-    if S.src == nil or S.src == "worker" then
-        local chat = self.ChatObj
-        if chat and chat.Request and chat.Config and chat.Config.Url and not chat.Blocked then
-            local d = Decode(chat:_Do("/gifs", { q = q, pos = S.wpos or "", fmt = fmt }))
-            if d and d.ok and type(d.results) == "table" then
-                local out, seen = {}, {}
-                for _, r in ipairs(d.results) do
-                    local row = type(r) == "table" and GRow(r.v, r.thumb, r.w, r.h, r.title) or nil
-                    if row and not seen[row.v] then seen[row.v] = true out[#out + 1] = row end
-                end
-                if #out > 0 then
-                    S.src = "worker"
-                    S.wpos = type(d.next) == "string" and d.next or ""
-                    S.more = S.wpos ~= ""
-                    return out, S.more
-                end
-                errs[#errs + 1] = "Worker: no results"
-            else
-                errs[#errs + 1] = "Worker: " .. Short((d and d.error) or "no answer", 170)
-            end
-        else
-            errs[#errs + 1] = "Worker: chat isn't connected"
-        end
-        if S.src == "worker" then
-            S.more = false
-            S.err = table.concat(errs, "  ·  ")
-            return {}, false
-        end
-    end
-
-    local order = (S.src == "client" and S.cprov) and { S.cprov } or { "t2", "gp", "t1" }
-    for _, id in ipairs(order) do
-        local p = Prov[id]
-        local ok, res, nxt, err = pcall(p.run, q, fmt, S.src == "client" and (S.cpos or "") or "")
-        if not ok then res, err = nil, tostring(res) end
-        if res and #res > 0 then
-            S.src, S.cprov, S.cpos = "client", id, nxt or ""
-            S.more = S.cpos ~= ""
-            return res, S.more
-        end
-        errs[#errs + 1] = p.name .. ": " .. Short(tostring(err or "no results"), 60)
-    end
-    S.more = false
-    S.err = table.concat(errs, "  ·  ") .. "   Tip: add a Giphy key in Profile > Media > GIF search keys."
-    return {}, false
-end
 
 -- ---------- image thumbnails (same cache the old browser used) ----------
 local function ImgThumb(chat, r, cb)
@@ -27002,9 +25324,8 @@ function Chat:_MediaBrowser(parent, o)
 end
 
 -- ---------- chat: "Add to Favorites" on GIF messages ----------
-P.MenuItems = Chat._MenuItems
-function Chat:_MenuItems(msg)
-    local groups = P.MenuItems(self, msg)
+STAGE.Chat__MenuItems_5 = function(self, msg)
+    local groups = STAGE.Chat__MenuItems_4(self, msg)
     pcall(function()
         local g = type(msg) == "table" and ParseGif(msg.text) or nil
         if not g then return end
@@ -27018,11 +25339,11 @@ function Chat:_MenuItems(msg)
     end)
     return groups
 end
+Chat._MenuItems = STAGE.Chat__MenuItems_5
 
 -- ---------- settings: optional GIF search keys ----------
-P.BuildSettingsTab = Lib.BuildSettingsTab
-function Lib:BuildSettingsTab(window)
-    local tab = P.BuildSettingsTab(self, window)
+STAGE.Lib_BuildSettingsTab_21 = function(self, window)
+    local tab = STAGE.Lib_BuildSettingsTab_20(self, window)
     local w = window or self.MainWindow
     if w and not w._p84 then
         w._p84 = true
@@ -27055,6 +25376,7 @@ function Lib:BuildSettingsTab(window)
     end
     return tab
 end
+Lib.BuildSettingsTab = STAGE.Lib_BuildSettingsTab_21
 
 end
 -- ===================== end patch 8.4 =====================
@@ -27319,61 +25641,7 @@ local function InView(g)
     return p.Y + s.Y > lp.Y and p.Y < lp.Y + ls.Y
 end
 
-function Lib:_MediaTick()
-    local vis = {}
-    for i = #Cards, 1, -1 do
-        local c = Cards[i]
-        if not c.holder.Parent then table.remove(Cards, i)
-        elseif not c.err and Vis(c.holder) and InView(c.holder) then vis[#vis + 1] = c end
-    end
-    table.sort(vis, function(a, b) return a.holder.AbsolutePosition.Y > b.holder.AbsolutePosition.Y end)
-    local want, n = {}, 0
-    local auto = self:LoadMediaPrefs().Autoplay
-    for _, c in ipairs(vis) do
-        if c.manual == true then want[c] = true
-        elseif c.manual == nil and auto and n < MAXPLAY then want[c] = true n = n + 1 end
-    end
-    for _, c in ipairs(Cards) do pcall(Play, c, want[c] == true) end
-end
 
-function Chat:_MediaCard(parent, e, dw, dh, order)
-    local holder = New("TextButton", { Name = "MediaCard", Text = "GIF", TextSize = 12, Size = UDim2.fromOffset(dw, dh), LayoutOrder = order or 3,
-        BackgroundTransparency = 0, ClipsDescendants = true, Theme = { BackgroundColor3 = "Bg", TextColor3 = "Dim" }, Parent = parent })
-    Corner(holder, 8)
-    local c = { holder = holder, url = e.v }
-    pcall(function()
-        local vf = Instance.new("VideoFrame")
-        vf.Name, vf.BackgroundTransparency, vf.BorderSizePixel = "Video", 1, 0
-        vf.Size, vf.Looped, vf.Volume, vf.ZIndex = UDim2.fromScale(1, 1), true, 0, 1
-        vf.Parent = holder
-        c.vf = vf
-    end)
-    c.thumb = New("ImageLabel", { Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, Visible = false, ZIndex = 2, Parent = holder })
-    c.play = New("Frame", { Size = UDim2.fromOffset(34, 34), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        BackgroundTransparency = 0.35, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 5, Parent = holder })
-    Corner(c.play, 17)
-    New("TextLabel", { Text = "▶", TextSize = 14, Size = UDim2.fromScale(1, 1), TextColor3 = WHITE, ZIndex = 6, Parent = c.play })
-    local tag = New("TextLabel", { Text = "GIF", Font = Lib.FontBold, TextSize = 9, Size = UDim2.fromOffset(24, 12), AnchorPoint = Vector2.new(0, 1),
-        Position = UDim2.new(0, 4, 1, -4), BackgroundTransparency = 0.2, TextColor3 = WHITE, BackgroundColor3 = Lib.Theme.Accent, ZIndex = 6, Parent = holder })
-    Corner(tag, 3)
-    c.msg = New("TextLabel", { Text = "", TextSize = 10, Size = UDim2.new(1, -8, 0, 14), AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 4, 1, -4),
-        Visible = false, BackgroundTransparency = 0.3, BackgroundColor3 = Color3.new(0, 0, 0), TextColor3 = WHITE, ZIndex = 7, TextTruncate = Enum.TextTruncate.AtEnd, Parent = holder })
-    Corner(c.msg, 3)
-    holder.Activated:Connect(function()
-        if c.err then Copy(tostring(e.v), "GIF link") return end
-        c.manual = not c.playing
-        pcall(Lib._MediaTick, Lib)
-    end)
-    Cards[#Cards + 1] = c
-    if not c.vf then Err(c, "Video isn't supported here · tap to copy link") end
-    Lib:MediaThumb(self, e.thumb or StillFor(e.v) or e.v, function(a)
-        if c.thumb.Parent then
-            c.thumb.Image, c.hasThumb, holder.Text = a, true, ""
-            if not c.playing then c.thumb.Visible = true end
-        end
-    end)
-    return holder, c
-end
 
 end
 -- ===================== end patch 8.5 =====================
@@ -27501,70 +25769,7 @@ local function Watch(c)
     end
 end
 
-function Lib:_MediaTick()
-    local vis = {}
-    for i = #Cards, 1, -1 do
-        local c = Cards[i]
-        if not c.holder.Parent then
-            table.remove(Cards, i)
-        elseif not c.err and Vis(c.holder) and InView(c.holder) then
-            vis[#vis + 1] = c
-        end
-    end
-    table.sort(vis, function(a, b) return a.holder.AbsolutePosition.Y > b.holder.AbsolutePosition.Y end)
-    local want, n = {}, 0
-    local auto = self:LoadMediaPrefs().Autoplay
-    for _, c in ipairs(vis) do
-        if c.manual == true then want[c] = true
-        elseif c.manual == nil and auto and n < MAXPLAY then want[c] = true n = n + 1 end
-    end
-    for _, c in ipairs(Cards) do
-        pcall(Play, c, want[c] == true)
-        pcall(Watch, c)
-    end
-end
 
-function Chat:_MediaCard(parent, e, dw, dh, order)
-    local holder = New("TextButton", { Name = "MediaCard", Text = "GIF", TextSize = 12, Size = UDim2.fromOffset(dw, dh), LayoutOrder = order or 3,
-        BackgroundTransparency = 0, ClipsDescendants = true, Theme = { BackgroundColor3 = "Bg", TextColor3 = "Dim" }, Parent = parent })
-    Corner(holder, 8)
-    local c = { holder = holder, url = e.v }
-    pcall(function()
-        local vf = Instance.new("VideoFrame")
-        vf.Name, vf.BackgroundTransparency, vf.BorderSizePixel = "Video", 1, 0
-        vf.Size, vf.Looped, vf.Volume, vf.ZIndex = UDim2.fromScale(1, 1), true, 0, 1
-        vf.Parent = holder
-        c.vf = vf
-    end)
-    c.thumb = New("ImageLabel", { Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop, Visible = false, ZIndex = 2, Parent = holder })
-    c.play = New("Frame", { Size = UDim2.fromOffset(34, 34), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        BackgroundTransparency = 0.35, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 5, Parent = holder })
-    Corner(c.play, 17)
-    New("TextLabel", { Text = "▶", TextSize = 14, Size = UDim2.fromScale(1, 1), TextColor3 = WHITE, ZIndex = 6, Parent = c.play })
-    local tag = New("TextLabel", { Text = "GIF", Font = Lib.FontBold, TextSize = 9, Size = UDim2.fromOffset(24, 12), AnchorPoint = Vector2.new(0, 1),
-        Position = UDim2.new(0, 4, 1, -4), BackgroundTransparency = 0.2, TextColor3 = WHITE, BackgroundColor3 = Lib.Theme.Accent, ZIndex = 6, Parent = holder })
-    Corner(tag, 3)
-    c.msg = New("TextLabel", { Text = "", TextSize = 10, Size = UDim2.new(1, -8, 0, 14), AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 4, 1, -22),
-        Visible = false, BackgroundTransparency = 0.3, BackgroundColor3 = Color3.new(0, 0, 0), TextColor3 = WHITE, ZIndex = 7,
-        TextTruncate = Enum.TextTruncate.AtEnd, Parent = holder })
-    Corner(c.msg, 3)
-    holder.Activated:Connect(function()
-        if c.err then Copy(tostring(e.v), "GIF link") return end
-        if c.loading then return end            -- a second click while it downloads used to switch it back off
-        if c.started then c.manual = false      -- playing -> pause
-        else c.manual = true end                -- stopped -> play
-        pcall(Lib._MediaTick, Lib)
-    end)
-    Cards[#Cards + 1] = c
-    if not c.vf then Err(c, "Video isn't supported here · tap to copy link") end
-    Lib:MediaThumb(self, e.thumb or Still(e.v) or e.v, function(a)
-        if c.thumb.Parent then
-            c.thumb.Image, c.hasThumb, holder.Text = a, true, ""
-            if not c.started then c.thumb.Visible = true end
-        end
-    end)
-    return holder, c
-end
 
 end
 -- ===================== end patch 8.6 =====================
@@ -28140,8 +26345,7 @@ function Chat:ModMenu(ch, anchor)
 end
 
 -- ---------- hooks: menus ----------
-P.PopMenu = Chat._PopMenu
-function Chat:_PopMenu(spec, anchor)
+STAGE.Chat__PopMenu_8 = function(self, spec, anchor)
     if anchor ~= nil and anchor == self.ChBtn and spec.Name ~= "Notifications" and spec.Sections and spec.Sections[2] then
         local S, cur = spec.Sections[2], self.Channels[self.ChIndex]
         table.insert(S, { Text = "Saved Messages", Icon = "bookmark", Cb = function() self:ShowSaved() end })
@@ -28155,8 +26359,9 @@ function Chat:_PopMenu(spec, anchor)
             end
         end
     end
-    return P.PopMenu(self, spec, anchor)
+    return STAGE.Chat__PopMenu_7(self, spec, anchor)
 end
+Chat._PopMenu = STAGE.Chat__PopMenu_8
 
 function Chat:MarkAllRead()
     local S = Lib:LoadChatState()
@@ -28169,9 +26374,8 @@ function Chat:MarkAllRead()
     Lib:Notify({ Title = "Chat", Text = "Everything marked as read.", Type = "success", Duration = 2 })
 end
 
-P.MenuItems = Chat._MenuItems
-function Chat:_MenuItems(msg)
-    local groups = P.MenuItems(self, msg)
+STAGE.Chat__MenuItems_6 = function(self, msg)
+    local groups = STAGE.Chat__MenuItems_5(self, msg)
     pcall(function()
         if type(msg) ~= "table" or not msg.id then return end
         local N = Lib:LoadNine()
@@ -28191,6 +26395,7 @@ function Chat:_MenuItems(msg)
     end)
     return groups
 end
+Chat._MenuItems = STAGE.Chat__MenuItems_6
 
 function Chat:AskNick(uid, cur)
     local N = Lib:LoadNine()
@@ -28202,16 +26407,15 @@ function Chat:AskNick(uid, cur)
 end
 
 -- user menu extras (mod actions, nickname) via a one-shot hook on Menu
-P.Menu = Chat.Menu
-function Chat:Menu(items, anchor)
+STAGE.Chat_Menu_6 = function(self, items, anchor)
     local f = self._umExtra
     self._umExtra = nil
     if f then pcall(f, items) end
-    return P.Menu(self, items, anchor)
+    return STAGE.Chat_Menu_5(self, items, anchor)
 end
+Chat.Menu = STAGE.Chat_Menu_6
 
-P.UserMenu = Chat.UserMenu
-function Chat:UserMenu(user, anchor)
+STAGE.Chat_UserMenu_3 = function(self, user, anchor)
     local me = LocalPlayer.UserId
     local uid = tonumber(user.uid)
     local ch = self.Channels[self.ChIndex]
@@ -28231,22 +26435,22 @@ function Chat:UserMenu(user, anchor)
             end
         end
     end
-    return P.UserMenu(self, user, anchor)
+    return STAGE.Chat_UserMenu_2(self, user, anchor)
 end
+Chat.UserMenu = STAGE.Chat_UserMenu_3
 
 -- ---------- group data (mods / slowmode) ----------
-P.SyncRooms = Chat._SyncRooms
-function Chat:_SyncRooms(dms, groups)
-    P.SyncRooms(self, dms, groups)
+STAGE.Chat__SyncRooms_7 = function(self, dms, groups)
+    STAGE.Chat__SyncRooms_6(self, dms, groups)
     for _, g in ipairs(type(groups) == "table" and groups or {}) do
         local ch = g.id and self:_FindRoom("grp:" .. tostring(g.id))
         if ch then ch.mods, ch.slow = g.mods or {}, tonumber(g.slow) or 0 end
     end
 end
+Chat._SyncRooms = STAGE.Chat__SyncRooms_7
 
 -- ---------- request hook: profile extras + group seen-by ----------
-P.Do = Chat._Do
-function Chat:_Do(path, query, method, body, room)
+STAGE.Chat__Do_9 = function(self, path, query, method, body, room)
     query = query or {}
     local N = Lib:LoadNine()
     if N.pr ~= "" then query.pr = N.pr end
@@ -28259,7 +26463,7 @@ function Chat:_Do(path, query, method, body, room)
         query.seen = (pr.ReadReceipts and shown and not self.Blocked) and "1" or "0"
     end
     local at = self.Room
-    local res = P.Do(self, path, query, method, body, room)
+    local res = STAGE.Chat__Do_8(self, path, query, method, body, room)
     if grpPoll and res and res.StatusCode == 200 then
         local d = Decode(res)
         if d and at == self.Room then
@@ -28269,6 +26473,7 @@ function Chat:_Do(path, query, method, body, room)
     end
     return res
 end
+Chat._Do = STAGE.Chat__Do_9
 
 function Chat:_PlaceSeenBy()
     if self._seenRow then pcall(function() self._seenRow:Destroy() end) self._seenRow = nil end
@@ -28298,14 +26503,13 @@ function Chat:_PlaceSeenBy()
 end
 
 -- ---------- messages: nicknames, mod badge, edit history, mentions ----------
-P.AddMessage = Chat.AddMessage
-function Chat:AddMessage(msg)
+STAGE.Chat_AddMessage_13 = function(self, msg)
     if type(msg) == "table" and msg.uid and (msg.type == nil or msg.type == "msg") then
         local nick = Lib:LoadNine().nick[tostring(msg.uid)]
         if nick and tostring(msg.uid) ~= tostring(LocalPlayer.UserId) then msg.display = nick end
     end
     local last = self.Items[#self.Items]
-    local res = P.AddMessage(self, msg)
+    local res = STAGE.Chat_AddMessage_12(self, msg)
     local item = self.Items[#self.Items]
     local meta = item and item ~= last and self.Meta[item]
     if meta and meta.msg == msg then
@@ -28326,6 +26530,7 @@ function Chat:AddMessage(msg)
     if self.SeenBy then pcall(self._PlaceSeenBy, self) end
     return res
 end
+Chat.AddMessage = STAGE.Chat_AddMessage_13
 
 function Chat:_HistTip(meta)
     if meta.histTip or type(meta.msg.hist) ~= "table" or #meta.msg.hist == 0 then return end
@@ -28338,9 +26543,8 @@ function Chat:_HistTip(meta)
     end)
 end
 
-P.ApplyEdit = Chat._ApplyEdit
-function Chat:_ApplyEdit(ev)
-    P.ApplyEdit(self, ev)
+STAGE.Chat__ApplyEdit_4 = function(self, ev)
+    STAGE.Chat__ApplyEdit_3(self, ev)
     local item = self.ByLid[ev.target]
     local meta = item and self.Meta[item]
     if meta and type(ev.hist) == "table" then
@@ -28348,11 +26552,11 @@ function Chat:_ApplyEdit(ev)
         pcall(self._HistTip, self, meta)
     end
 end
+Chat._ApplyEdit = STAGE.Chat__ApplyEdit_4
 
 -- @everyone / @here in groups count as a mention
-P.Pings = Chat._Pings
-function Chat:_Pings(msg)
-    if P.Pings(self, msg) then return true end
+STAGE.Chat__Pings_2 = function(self, msg)
+    if STAGE.Chat__Pings_1(self, msg) then return true end
     if tostring(msg.uid) == tostring(LocalPlayer.UserId) then return false end
     local ch = self.Channels[self.ChIndex]
     if ch and ch.kind == "grp" then
@@ -28361,6 +26565,7 @@ function Chat:_Pings(msg)
     end
     return false
 end
+Chat._Pings = STAGE.Chat__Pings_2
 
 -- ---------- slash commands ----------
 local Cmd = {}
@@ -28425,8 +26630,7 @@ Cmd.quiet = function(c, a)
     Lib:SaveNine()
 end
 
-P.Send = Chat.Send
-function Chat:Send(text)
+STAGE.Chat_Send_6 = function(self, text)
     local t = Trim(text or "")
     local name, args = t:match("^/(%a+)%s*(.-)$")
     local fn = name and Cmd[name:lower()]
@@ -28435,15 +26639,15 @@ function Chat:Send(text)
         if not ok then self:System("That command failed.") end
         return
     end
-    return P.Send(self, text)
+    return STAGE.Chat_Send_5(self, text)
 end
+Chat.Send = STAGE.Chat_Send_6
 
 -- ---------- profile card: pronouns + badges ----------
-P.ShowProfile = Chat.ShowProfile
-function Chat:ShowProfile(u)
+STAGE.Chat_ShowProfile_12 = function(self, u)
     local before = {}
     for _, c in ipairs(Lib.Overlay:GetChildren()) do before[c] = true end
-    P.ShowProfile(self, u)
+    STAGE.Chat_ShowProfile_11(self, u)
     pcall(function()
         local uid = tonumber(u.uid)
         if not uid then return end
@@ -28470,13 +26674,13 @@ function Chat:ShowProfile(u)
         end)
     end)
 end
+Chat.ShowProfile = STAGE.Chat_ShowProfile_12
 
 -- ---------- member list hover info ----------
-P.MemberRow = Chat._MemberRow
-function Chat:_MemberRow(parent, e, order)
+STAGE.Chat__MemberRow_3 = function(self, parent, e, order)
     local before = {}
     for _, c in ipairs(parent:GetChildren()) do before[c] = true end
-    P.MemberRow(self, parent, e, order)
+    STAGE.Chat__MemberRow_2(self, parent, e, order)
     pcall(function()
         for _, c in ipairs(parent:GetChildren()) do
             if not before[c] and c.Name == "MemRow" then
@@ -28487,6 +26691,7 @@ function Chat:_MemberRow(parent, e, order)
         end
     end)
 end
+Chat._MemberRow = STAGE.Chat__MemberRow_3
 
 -- ---------- background loop: reminders, scheduled sends, quiet hours ----------
 function Chat:_InitNine()
@@ -28540,9 +26745,8 @@ function Chat:_InitNine()
     end)
 end
 
-P.CreateChat = Lib.CreateChat
-function Lib:CreateChat(cfg)
-    local chat = P.CreateChat(self, cfg)
+STAGE.Lib_CreateChat_26 = function(self, cfg)
+    local chat = STAGE.Lib_CreateChat_25(self, cfg)
     if chat and not chat._p90 then
         chat._p90 = true
         Lib:LoadNine()
@@ -28550,6 +26754,7 @@ function Lib:CreateChat(cfg)
     end
     return chat
 end
+Lib.CreateChat = STAGE.Lib_CreateChat_26
 
 end
 -- ===================== end patch 9.0 =====================
@@ -28678,11 +26883,12 @@ end
 
 -- ---------- remember every mounted layer ----------
 local PrevMount = Lib._P83Mount
-function Lib:_P83Mount(kind, host, o)
+STAGE.Lib__P83Mount_2 = function(self, kind, host, o)
     local L = PrevMount(self, kind, host, o)
     if L and not L._p91 then L._p91 = true All[#All + 1] = L end
     return L
 end
+Lib._P83Mount = STAGE.Lib__P83Mount_2
 
 -- ---------- painting ----------
 local function Clear(L)
@@ -28828,5 +27034,918 @@ end)
 
 end
 -- ===================== end patch 9.1 =====================
+
+-- ---------------------------------------------------------------------
+-- SECTION 9.2 - EXPANDABLE TOGGLE OPTIONS PATCH
+-- (new layer; verbatim as delivered, only `local Aether = n` adapted to
+--  `local Aether = Lib` for this consolidated build - everything it uses
+--  is public: Lib.Elements / New / Corner / Pad / List / Tween / Icon /
+--  Registry / Window / FontBold / Touch / Theme / AddTooltip, all verified)
+-- ---------------------------------------------------------------------
+
+xpcall(function()
+	local Aether = Lib
+	local Elements = Aether.Elements
+	if type(Elements) ~= "table" or Elements.__ToggleOptions then return end
+	Elements.__ToggleOptions = true
+
+	local New, Corner, Pad, List, Tween, Icon = Aether.New, Aether.Corner, Aether.Pad, Aether.List, Aether.Tween, Aether.Icon
+	local AutoX, AutoY = Enum.AutomaticSize.X, Enum.AutomaticSize.Y
+	local Boxes = setmetatable({}, {__mode = "k"}) -- inner frame -> options box (used by search jump)
+
+	local function px(v)
+		return Aether.Touch and math.floor(v * 1.1 + 0.5) or v
+	end
+
+	-- swap which theme key an instance property follows, then tween to it
+	local function setKey(inst, prop, key)
+		for i = #Aether.Registry, 1, -1 do
+			local r = Aether.Registry[i]
+			if r[1] == inst and r[2] == prop then
+				r[3] = key
+				break
+			end
+		end
+		Tween(inst, {[prop] = Aether.Theme[key]}, 0.14)
+	end
+
+	-- same addon strip the color/key pickers use (right side of the row)
+	local function addonFrame(t)
+		if t.AddonFrame then return t.AddonFrame end
+		local f = New("Frame", {
+			Name = "Addons",
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -(t.AddonOffset or 0), 0, 0),
+			Size = UDim2.new(0, 0, 1, 0),
+			AutomaticSize = AutoX,
+			BackgroundTransparency = 1,
+			ZIndex = 3,
+			Parent = t.Row,
+		})
+		List(f, 5, Enum.FillDirection.Horizontal, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+		t.AddonFrame = f
+		f:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			local l = t.Label
+			if l and l.Parent then
+				l.Size = UDim2.new(1, -((t.LabelLeft or 0) + (t.AddonOffset or 0) + f.AbsoluteSize.X + 8), l.Size.Y.Scale, l.Size.Y.Offset)
+			end
+		end)
+		return f
+	end
+
+	local function attach(t, parent, info, builder)
+		info = info or {}
+		local row = t.Row
+		local canvas = info.Dim ~= false
+
+		-- panel ---------------------------------------------------------
+		local holder = New("Frame", {
+			Name = "ToggleOptions",
+			Size = UDim2.new(1, 0, 0, 0),
+			BackgroundTransparency = 1,
+			ClipsDescendants = true,
+			Visible = false,
+			LayoutOrder = row.LayoutOrder + 1,
+			Parent = row.Parent,
+		})
+		local probe = New("Frame", { -- measures the UI scale
+			Name = "Probe",
+			Size = UDim2.fromOffset(100, 0),
+			BackgroundTransparency = 1,
+			Parent = holder,
+		})
+		local line = New("Frame", {
+			Name = "Line",
+			Position = UDim2.fromOffset(px(10), 2),
+			Size = UDim2.new(0, 2, 1, -4),
+			Theme = {BackgroundColor3 = "Stroke"},
+			Parent = holder,
+		})
+		Corner(line, 1)
+		local tint = New("Frame", {
+			Name = "Tint",
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 0.6,
+			Theme = {BackgroundColor3 = "Accent"},
+			Parent = line,
+		})
+		Corner(tint, 1)
+
+		local inner = New(canvas and "CanvasGroup" or "Frame", {
+			Name = "Inner",
+			BorderSizePixel = 0,
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(px(24), 0),
+			Size = UDim2.new(1, -px(24), 0, 0),
+			AutomaticSize = AutoY,
+			Parent = holder,
+		})
+		Pad(inner, 0, 6, 0, 2)
+		List(inner, 6)
+
+		-- container object (has the full Add* API) -----------------------
+		local box = setmetatable({
+			Order = 0,
+			Toggle = t,
+			Holder = holder,
+			Frame = inner,
+			Container = inner,
+			Groupbox = parent.Groupbox,
+		}, {__index = Elements})
+		function box:_NextOrder()
+			self.Order = self.Order + 10
+			return self.Order
+		end
+		Boxes[inner] = box
+
+		-- row addons: count badge + chevron ------------------------------
+		local af = addonFrame(t)
+		local badge = New("TextLabel", {
+			Name = "OptionsCount",
+			Text = "0",
+			Font = Aether.FontBold,
+			TextSize = 11,
+			BackgroundTransparency = 0,
+			AutomaticSize = AutoX,
+			Size = UDim2.fromOffset(0, px(16)),
+			LayoutOrder = 99,
+			ZIndex = 4,
+			Visible = info.Count ~= false,
+			Theme = {BackgroundColor3 = "Field", TextColor3 = "Dim"},
+			Parent = af,
+		})
+		Corner(badge, 5)
+		Pad(badge, 5, 0, 5, 0)
+
+		local btn = New("TextButton", {
+			Name = "OptionsToggle",
+			Text = "",
+			Size = UDim2.fromOffset(px(20), px(20)),
+			LayoutOrder = 100,
+			ZIndex = 4,
+			Parent = af,
+		})
+		local chev = Icon("chevron-down", 14, "Dim", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			ZIndex = 5,
+			Parent = btn,
+		}, "v")
+		pcall(function() Aether:AddTooltip(btn, "Options") end)
+
+		-- state ----------------------------------------------------------
+		local expanded, animating, token, tween = false, false, 0, nil
+
+		local function height()
+			local s = probe.AbsoluteSize.X / 100
+			if s <= 0 then s = 1 end
+			return math.ceil(inner.AbsoluteSize.Y / s)
+		end
+
+		local function sync()
+			holder.Visible = (t.Visible ~= false) and (expanded or animating)
+		end
+
+		local function animateTo(h, dur)
+			token = token + 1
+			local my = token
+			if tween then tween:Cancel() end
+			animating = true
+			sync()
+			tween = Tween(holder, {Size = UDim2.new(1, 0, 0, h)}, dur, Enum.EasingStyle.Quint)
+			tween.Completed:Connect(function()
+				if my ~= token then return end
+				animating = false
+				if expanded then
+					local nh = height()
+					if nh > 0 then holder.Size = UDim2.new(1, 0, 0, nh) end
+				end
+				sync()
+			end)
+		end
+
+		local function dim(instant)
+			local on = t.Value and true or false
+			if instant then
+				if canvas then inner.GroupTransparency = on and 0 or 0.5 end
+				tint.BackgroundTransparency = on and 0.45 or 0.75
+			else
+				if canvas then Tween(inner, {GroupTransparency = on and 0 or 0.5}, 0.15) end
+				Tween(tint, {BackgroundTransparency = on and 0.45 or 0.75}, 0.15)
+			end
+		end
+
+		function box:SetExpanded(v, instant)
+			v = v and true or false
+			if v == expanded and not instant then return end
+			expanded = v
+			t.Expanded = v
+			token = token + 1
+			if tween then tween:Cancel() tween = nil end
+
+			setKey(chev, "ImageColor3", v and "Accent" or "Dim")
+			setKey(badge, "TextColor3", v and "Accent" or "Dim")
+			Tween(chev, {Rotation = v and 180 or 0}, 0.2, Enum.EasingStyle.Quint)
+
+			if v then
+				if instant then
+					animating = false
+					holder.Size = UDim2.new(1, 0, 0, height())
+					sync()
+					task.defer(function()
+						if expanded and not animating then
+							holder.Size = UDim2.new(1, 0, 0, height())
+						end
+					end)
+				else
+					animating = true
+					sync()
+					task.defer(function()
+						if expanded then animateTo(height(), 0.22) end
+					end)
+				end
+			else
+				if instant then
+					animating = false
+					holder.Size = UDim2.new(1, 0, 0, 0)
+					sync()
+				else
+					animateTo(0, 0.18)
+				end
+			end
+		end
+
+		function box:IsExpanded() return expanded end
+		function box:ToggleExpanded() self:SetExpanded(not expanded) end
+
+		local pending = false
+		function box:Recount()
+			if pending then return end
+			pending = true
+			task.defer(function()
+				pending = false
+				if not badge.Parent then return end
+				local c = 0
+				for _, d in ipairs(inner:GetDescendants()) do
+					if d.Name == "Row" and d:IsA("Frame") then
+						local p, nested = d.Parent, false
+						while p and p ~= inner do
+							if p.Name == "ToggleOptions" then nested = true break end
+							p = p.Parent
+						end
+						if not nested then c = c + 1 end
+					end
+				end
+				badge.Text = tostring(c)
+			end)
+		end
+
+		-- wiring ---------------------------------------------------------
+		btn.Activated:Connect(function() box:ToggleExpanded() end)
+		inner.DescendantAdded:Connect(function() box:Recount() end)
+		inner.DescendantRemoving:Connect(function() box:Recount() end)
+
+		local function resize()
+			if not expanded then return end
+			local h = height()
+			if animating then
+				if h > 0 then animateTo(h, 0.12) end
+			else
+				holder.Size = UDim2.new(1, 0, 0, h)
+			end
+		end
+		inner:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+		probe:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+
+		local setValue, setVisible = t.SetValue, t.SetVisible
+		function t:SetValue(v, quiet)
+			setValue(self, v, quiet)
+			dim(false)
+		end
+		function t:SetVisible(v)
+			setVisible(self, v)
+			sync()
+		end
+
+		t.OptionsBox = box
+		t.Expanded = false
+		function t:SetExpanded(v, instant) box:SetExpanded(v, instant) end
+		function t:ToggleExpanded() box:ToggleExpanded() end
+
+		dim(true)
+		box:Recount()
+		if type(builder) == "function" then
+			local ok, err = pcall(builder, box)
+			if not ok then warn("[Aether] toggle options: " .. tostring(err)) end
+		end
+		if info.Open then box:SetExpanded(true, true) end
+		return box
+	end
+
+	-- hook AddToggle ------------------------------------------------------
+	local origAddToggle = Elements.AddToggle
+	function Elements:AddToggle(idx, info, ...)
+		local t = origAddToggle(self, idx, info, ...)
+		if type(t) == "table" and t.Row and not t.AddOptions then
+			local parent = self
+			function t:AddOptions(oinfo, builder)
+				if type(oinfo) == "function" then builder, oinfo = oinfo, nil end
+				if self.OptionsBox then
+					if builder then pcall(builder, self.OptionsBox) end
+					return self.OptionsBox
+				end
+				return attach(self, parent, oinfo, builder)
+			end
+			if type(info) == "table" and type(info.Options) == "function" then
+				t:AddOptions({Open = info.OptionsOpen, Dim = info.OptionsDim, Count = info.OptionsCount}, info.Options)
+			end
+		end
+		return t
+	end
+
+	-- search / pin jumps expand the panel first -------------------------------
+	local Window = Aether.Window
+	if Window and Window.Goto then
+		local origGoto = Window.Goto
+		function Window:Goto(group, row)
+			pcall(function()
+				local chain, p = {}, row and row.Parent
+				while p do
+					local b = Boxes[p]
+					if b then table.insert(chain, 1, b) end
+					p = p.Parent
+				end
+				for _, b in ipairs(chain) do b:SetExpanded(true, true) end
+			end)
+			return origGoto(self, group, row)
+		end
+	end
+
+	-- expand / collapse every options panel
+	function Aether:ExpandAllOptions(v)
+		for _, b in pairs(Boxes) do b:SetExpanded(v) end
+	end
+end, function(e)
+	warn("[Aether] toggle options patch failed: " .. tostring(e))
+end);
+
+-- ---------------------------------------------------------------------
+-- SECTION 9.3 - PATCH 2: CHANGED DOTS, REMEMBERED PANELS, LOADING SCREEN
+-- (new layer; verbatim as delivered, only `local Aether = n` adapted to
+--  `local Aether = Lib` for this consolidated build. Verified against this
+--  build before integrating: New/Corner/Stroke/Icon exposures, Stroke's
+--  single-arg defaults, NewObject kinds ("KeyPicker" excluded from dots,
+--  "ColorPicker" has SetRainbow), _def on every element, Lib.Gui created
+--  at load, final-stage Lib.SetVisible / Lib.CreateWindow wrapped at run
+--  time, and patch 9.2's OptionsBox / AddonFrame / SetExpanded / Expanded)
+-- ---------------------------------------------------------------------
+
+xpcall(function()
+	local Aether = Lib
+	if type(Aether) ~= "table" or Aether.__Patch2 then return end
+	Aether.__Patch2 = true
+
+	local New, Corner, Stroke, Icon = Aether.New, Aether.Corner, Aether.Stroke, Aether.Icon
+	local TweenService = game:GetService("TweenService")
+	local HttpService = game:GetService("HttpService")
+	local opts = {ChangedDots = true, RememberPanels = true}
+
+	-- defaults -----------------------------------------------------------
+	local function same(a, b)
+		if typeof(a) ~= typeof(b) then return false end
+		if type(a) == "table" then
+			for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+			for k in pairs(b) do if a[k] == nil then return false end end
+			return true
+		end
+		if typeof(a) == "Color3" then
+			return math.abs(a.R - b.R) + math.abs(a.G - b.G) + math.abs(a.B - b.B) < 0.01
+		end
+		return a == b
+	end
+
+	local function tracked(id, e)
+		return e._def ~= nil and e.Row and e.Type ~= "KeyPicker"
+			and not (e.Info and e.Info.IgnoreConfig)
+			and not tostring(id):find("^__")
+	end
+
+	local function reset(e)
+		pcall(function()
+			if e.Type == "ColorPicker" then e:SetRainbow(false) end
+			local d = e._def
+			if type(d) == "table" then d = table.clone(d) end
+			e:SetValue(d)
+		end)
+	end
+
+	-- per-setting dot ------------------------------------------------------
+	local dots = setmetatable({}, {__mode = "k"}) -- row -> {button, list}
+
+	local function placeDot(row, button)
+		local label = row:FindFirstChildOfClass("TextLabel")
+		if not label then
+			button.Position = UDim2.new(0, 0, 0, 0)
+			return
+		end
+		local ok, size = pcall(function()
+			return game:GetService("TextService"):GetTextSize(label.Text, label.TextSize, label.Font, Vector2.new(1000, 100))
+		end)
+		local width = ok and size.X or label.TextBounds.X
+		local x = label.Position.X.Offset + width + 4
+		if label.Size.Y.Scale >= 1 then
+			button.Position = UDim2.new(0, x, 0.5, -7)
+		else
+			button.Position = UDim2.new(0, x, 0, label.Position.Y.Offset + 2)
+		end
+	end
+
+	local function makeDot(row)
+		local button = New("TextButton", {
+			Name = "ChangedDot", Text = "", Size = UDim2.fromOffset(14, 14),
+			ZIndex = 8, Visible = false, Parent = row,
+		})
+		local dot = New("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(6, 6), ZIndex = 8,
+			Theme = {BackgroundColor3 = "Accent"}, Parent = button,
+		})
+		Corner(dot, 3)
+		local data = {button = button, list = {}}
+		button.Activated:Connect(function()
+			for _, e in ipairs(data.list) do reset(e) end
+		end)
+		dots[row] = data
+		return data
+	end
+
+	-- per-panel reset button -----------------------------------------------
+	local panelButtons = setmetatable({}, {__mode = "k"}) -- toggle -> button
+
+	local function panelButton(t)
+		if panelButtons[t] then return panelButtons[t] end
+		local button = New("TextButton", {
+			Name = "ResetPanel", Text = "", Size = UDim2.fromOffset(20, 20),
+			LayoutOrder = 100, ZIndex = 4, Visible = false, Parent = t.AddonFrame,
+		})
+		Icon("rotate-ccw", 13, "Dim", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			ZIndex = 5, Parent = button,
+		}, "R")
+		button.Activated:Connect(function()
+			for id, e in pairs(Aether.Options) do
+				if tracked(id, e) and e.Row:IsDescendantOf(t.OptionsBox.Frame) then reset(e) end
+			end
+		end)
+		panelButtons[t] = button
+		return button
+	end
+
+	-- remembered panels ------------------------------------------------------
+	local saved, loaded, applied = {}, false, setmetatable({}, {__mode = "k"})
+
+	local function path()
+		return Aether.ConfigFolder .. "/panels.json"
+	end
+
+	local function load()
+		if loaded then return end
+		loaded = true
+		pcall(function()
+			if isfile(path()) then saved = HttpService:JSONDecode(readfile(path())) end
+		end)
+	end
+
+	local function save()
+		pcall(function()
+			if not isfolder(Aether.ConfigFolder) then makefolder(Aether.ConfigFolder) end
+			writefile(path(), HttpService:JSONEncode(saved))
+		end)
+	end
+
+	-- one light loop keeps everything in sync -----------------------------
+	local function step()
+		local dirty = false
+		local changedRows, changedList = {}, {}
+
+		for id, e in pairs(Aether.Options) do
+			if opts.ChangedDots and tracked(id, e) and not same(e.Value, e._def) then
+				changedRows[e.Row] = changedRows[e.Row] or {}
+				table.insert(changedRows[e.Row], e)
+				table.insert(changedList, e)
+			end
+
+			if opts.RememberPanels and e.OptionsBox then
+				load()
+				local key = tostring(id)
+				if not applied[e] then
+					applied[e] = true
+					if saved[key] ~= nil then e:SetExpanded(saved[key], true) end
+				elseif saved[key] ~= e.Expanded then
+					saved[key] = e.Expanded
+					dirty = true
+				end
+			end
+		end
+
+		for row, list in pairs(changedRows) do
+			local data = dots[row] or makeDot(row)
+			data.list = list
+			placeDot(row, data.button)
+		end
+		for row, data in pairs(dots) do
+			data.button.Visible = changedRows[row] ~= nil
+		end
+
+		for _, e in pairs(Aether.Options) do
+			if e.OptionsBox and e.AddonFrame then
+				local any = false
+				for _, c in ipairs(changedList) do
+					if c.Row:IsDescendantOf(e.OptionsBox.Frame) then any = true break end
+				end
+				if any or panelButtons[e] then panelButton(e).Visible = any end
+			end
+		end
+
+		if dirty then save() end
+	end
+
+	-- loading screen ---------------------------------------------------------
+	local origSetVisible = Aether.SetVisible
+	function Aether:SetVisible(v, ...)
+		if self.__Loading then v = false end
+		return origSetVisible(self, v, ...)
+	end
+
+	local function loadingScreen(info)
+		local duration = math.max(tonumber(info.LoadingDuration) or 3, 0.1)
+		Aether.__Loading = true
+		Aether:SetVisible(false)
+
+		local gui
+		local function finish()
+			if not Aether.__Loading then return end
+			Aether.__Loading = false
+			if gui then gui:Destroy() end
+			if not Aether.Unloaded then Aether:SetVisible(true) end
+		end
+
+		local ok, err = pcall(function()
+			gui = Instance.new("ScreenGui")
+			gui.Name = "AetherLoading"
+			gui.ResetOnSpawn = false
+			gui.IgnoreGuiInset = true
+			gui.DisplayOrder = Aether.Gui.DisplayOrder + 10
+			gui.Parent = Aether.Gui.Parent
+
+			local card = New("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(250, 134),
+				Theme = {BackgroundColor3 = "Bg"}, Parent = gui,
+			})
+			Corner(card, 10)
+			Stroke(card)
+
+			Icon(info.Icon or "layout-grid", 30, "Accent", {
+				AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 18), Parent = card,
+			}, "A")
+			New("TextLabel", {
+				Text = info.Title or "Aether", Font = Aether.FontBold, TextSize = 16,
+				Position = UDim2.fromOffset(0, 56), Size = UDim2.new(1, 0, 0, 20), Parent = card,
+			})
+			local status = New("TextLabel", {
+				Text = "Loading... 0%", TextSize = 12,
+				Position = UDim2.fromOffset(0, 80), Size = UDim2.new(1, 0, 0, 16),
+				Theme = {TextColor3 = "Dim"}, Parent = card,
+			})
+			local track = New("Frame", {
+				Position = UDim2.fromOffset(24, 108), Size = UDim2.new(1, -48, 0, 5),
+				Theme = {BackgroundColor3 = "Field"}, Parent = card,
+			})
+			Corner(track, 3)
+			local fill = New("Frame", {
+				Size = UDim2.fromScale(0, 1), Theme = {BackgroundColor3 = "Accent"}, Parent = track,
+			})
+			Corner(fill, 3)
+
+			TweenService:Create(fill, TweenInfo.new(duration, Enum.EasingStyle.Linear), {Size = UDim2.fromScale(1, 1)}):Play()
+			task.spawn(function()
+				local start = os.clock()
+				while Aether.__Loading and not Aether.Unloaded and os.clock() - start < duration do
+					status.Text = "Loading... " .. math.floor((os.clock() - start) / duration * 100) .. "%"
+					task.wait()
+				end
+				finish()
+			end)
+		end)
+		if not ok then
+			warn("[Aether] loading screen: " .. tostring(err))
+			finish()
+		end
+	end
+
+	-- window options ----------------------------------------------------------
+	local origCreateWindow = Aether.CreateWindow
+	function Aether:CreateWindow(info, ...)
+		info = info or {}
+		opts.ChangedDots = info.ChangedDots ~= false
+		opts.RememberPanels = info.RememberPanels ~= false
+		local window = origCreateWindow(self, info, ...)
+		if info.LoadingScreen == true then loadingScreen(info) end
+
+		task.spawn(function()
+			while not Aether.Unloaded do
+				task.wait(0.25)
+				local ok, err = pcall(step)
+				if not ok then
+					warn("[Aether] patch 2: " .. tostring(err))
+					break
+				end
+			end
+		end)
+		return window
+	end
+end, function(e)
+	warn("[Aether] patch 2 failed: " .. tostring(e))
+end);
+
+-- ---------------------------------------------------------------------
+-- SECTION 9.4 - PATCH 3: SHARE CODES, UNDO, HOLD TO CONFIRM
+-- (new layer; verbatim as delivered, only `local Aether = n` adapted to
+--  `local Aether = Lib` for this consolidated build. Verified against this
+--  build before integrating: Elements:AddButton takes an info table and its
+--  row holds exactly one TextButton, obj.Info / obj:Click exist, AddInput
+--  supports Placeholder / MaxLength / SetValue, color pickers have
+--  RainbowOn, Lib:Pin exists, Lib:Notify accepts {Title, Text, Type,
+--  Duration}, Lib:Connect(signal, fn) exists, and the runtime wraps capture
+--  the final stage versions of Elements.AddButton / Lib.CreateWindow)
+-- ---------------------------------------------------------------------
+
+xpcall(function()
+	local Aether = Lib
+	if type(Aether) ~= "table" or Aether.__Patch3 then return end
+	Aether.__Patch3 = true
+
+	local New = Aether.New
+	local HttpService = game:GetService("HttpService")
+	local UserInputService = game:GetService("UserInputService")
+	local TweenService = game:GetService("TweenService")
+
+	-- helpers ---------------------------------------------------------------
+	local function usable(id, e)
+		return e._def ~= nil and e.Type ~= "KeyPicker"
+			and not (e.Info and e.Info.IgnoreConfig)
+			and not tostring(id):find("^__")
+	end
+
+	local function copy(v)
+		if type(v) == "table" then return table.clone(v) end
+		return v
+	end
+
+	local function same(a, b)
+		if typeof(a) ~= typeof(b) then return false end
+		if type(a) == "table" then
+			for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+			for k in pairs(b) do if a[k] == nil then return false end end
+			return true
+		end
+		if typeof(a) == "Color3" then return a:ToHex() == b:ToHex() end
+		return a == b
+	end
+
+	local function set(e, value)
+		pcall(function()
+			if e.Type == "ColorPicker" then e:SetRainbow(false) end
+			e:SetValue(copy(value))
+		end)
+	end
+
+	local function notify(text, kind)
+		Aether:Notify({Title = "Aether", Text = text, Type = kind or "info", Duration = 4})
+	end
+
+	-- base64 ------------------------------------------------------------------
+	local B = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+	local function encode(data)
+		return ((data:gsub(".", function(x)
+			local r, byte = "", x:byte()
+			for i = 8, 1, -1 do r = r .. (byte % 2 ^ i - byte % 2 ^ (i - 1) > 0 and "1" or "0") end
+			return r
+		end) .. "0000"):gsub("%d%d%d?%d?%d?%d?", function(x)
+			if #x < 6 then return "" end
+			local c = 0
+			for i = 1, 6 do c = c + (x:sub(i, i) == "1" and 2 ^ (6 - i) or 0) end
+			return B:sub(c + 1, c + 1)
+		end) .. ({"", "==", "="})[#data % 3 + 1])
+	end
+
+	local function decode(data)
+		data = data:gsub("[^" .. B .. "=]", "")
+		return (data:gsub(".", function(x)
+			if x == "=" then return "" end
+			local r, f = "", B:find(x, 1, true) - 1
+			for i = 6, 1, -1 do r = r .. (f % 2 ^ i - f % 2 ^ (i - 1) > 0 and "1" or "0") end
+			return r
+		end):gsub("%d%d%d?%d?%d?%d?%d?%d?", function(x)
+			if #x ~= 8 then return "" end
+			local c = 0
+			for i = 1, 8 do c = c + (x:sub(i, i) == "1" and 2 ^ (8 - i) or 0) end
+			return string.char(c)
+		end))
+	end
+
+	-- share codes ---------------------------------------------------------------
+	function Aether:ExportCode()
+		local data = {}
+		for id, e in pairs(self.Options) do
+			if usable(id, e) and e.Value ~= nil and not same(e.Value, e._def) then
+				if typeof(e.Value) == "Color3" then
+					data[tostring(id)] = {hex = e.Value:ToHex()}
+				else
+					data[tostring(id)] = {v = e.Value}
+				end
+			end
+		end
+		return "AE1:" .. encode(HttpService:JSONEncode(data))
+	end
+
+	function Aether:ImportCode(code)
+		code = tostring(code or ""):gsub("%s", "")
+		if code:sub(1, 4) ~= "AE1:" then return false, "That is not an Aether code." end
+		local ok, data = pcall(function() return HttpService:JSONDecode(decode(code:sub(5))) end)
+		if not ok or type(data) ~= "table" then return false, "The code is damaged." end
+
+		for id, e in pairs(self.Options) do
+			if usable(id, e) then
+				local item, value = data[tostring(id)], e._def
+				if type(item) == "table" then
+					if item.hex then
+						local good, color = pcall(Color3.fromHex, item.hex)
+						if good then value = color end
+					elseif item.v ~= nil and (e._def == nil or type(item.v) == type(e._def)) then
+						value = item.v
+					end
+				end
+				if not same(e.Value, value) then set(e, value) end
+			end
+		end
+		return true
+	end
+
+	-- undo --------------------------------------------------------------------
+	local history, snapshot, batch = {}, {}, nil
+
+	local function record()
+		local moved = false
+		for id, e in pairs(Aether.Options) do
+			if usable(id, e) and not e.RainbowOn then
+				local old = snapshot[id]
+				if not old then
+					snapshot[id] = {copy(e.Value)}
+				elseif not same(e.Value, old[1]) then
+					batch = batch or {}
+					batch[id] = batch[id] or old
+					snapshot[id] = {copy(e.Value)}
+					moved = true
+				end
+			end
+		end
+		-- a slider drag becomes one step once it stops moving
+		if batch and not moved then
+			table.insert(history, batch)
+			if #history > 30 then table.remove(history, 1) end
+			batch = nil
+		end
+	end
+
+	function Aether:Undo()
+		record()
+		record()
+		local step = table.remove(history)
+		if not step then return false end
+		for id, old in pairs(step) do
+			local e = self.Options[id]
+			if e then
+				set(e, old[1])
+				snapshot[id] = {copy(e.Value)}
+			end
+		end
+		return true
+	end
+
+	function Aether:AddShareControls(groupbox)
+		local input = groupbox:AddInput("__ShareCode", {
+			Text = "Share Code", Placeholder = "Paste a code here",
+			MaxLength = 16000, IgnoreConfig = true,
+		})
+		groupbox:AddButton({Text = "Copy My Code", Func = function()
+			local code = Aether:ExportCode()
+			if setclipboard and pcall(setclipboard, code) then
+				notify("Code copied.", "success")
+			else
+				input:SetValue(code)
+				notify("Copy it from the Share Code box.")
+			end
+		end})
+		groupbox:AddButton({Text = "Import Code", Hold = 1, Func = function()
+			local ok, err = Aether:ImportCode(input.Value)
+			notify(ok and "Settings imported." or err, ok and "success" or "error")
+		end})
+		groupbox:AddButton({Text = "Undo", Func = function()
+			if not Aether:Undo() then notify("Nothing to undo.") end
+		end})
+	end
+
+	-- hold to confirm -----------------------------------------------------------
+	local Elements = Aether.Elements
+	local origAddButton = Elements.AddButton
+
+	function Elements:AddButton(a, b)
+		if type(a) ~= "table" or not a.Hold then return origAddButton(self, a, b) end
+
+		local func = a.Func or function() end
+		local duration = type(a.Hold) == "number" and a.Hold or 1
+		local info = table.clone(a)
+		info.Func = function() end
+		info.DoubleClick = false
+		info.Text = info.Text or "Button"
+
+		local element = origAddButton(self, info)
+		local button = element.Row:FindFirstChildOfClass("TextButton")
+		local fill = New("Frame", {
+			Name = "HoldFill", Size = UDim2.new(0, 0, 0, 3), Position = UDim2.new(0, 0, 1, -3),
+			ZIndex = 3, Theme = {BackgroundColor3 = "Accent"}, Parent = element.Row,
+		})
+
+		local token, tween = 0, nil
+		local function cancel()
+			token = token + 1
+			if tween then tween:Cancel() end
+			fill.Size = UDim2.new(0, 0, 0, 3)
+		end
+
+		button.InputBegan:Connect(function(input)
+			local kind = input.UserInputType
+			if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then return end
+			if element.Info.Disabled then return end
+			cancel()
+			local mine, start = token, input.Position
+			tween = TweenService:Create(fill, TweenInfo.new(duration, Enum.EasingStyle.Linear), {Size = UDim2.new(1, 0, 0, 3)})
+			tween:Play()
+			task.delay(duration, function()
+				if mine ~= token then return end
+				local moved = (input.Position - start).Magnitude
+				cancel()
+				if moved < 12 and button.Parent then
+					local ok, err = pcall(func)
+					if not ok then warn("[Aether] button: " .. tostring(err)) end
+				end
+			end)
+		end)
+		button.InputEnded:Connect(function(input)
+			local kind = input.UserInputType
+			if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then cancel() end
+		end)
+		button.MouseLeave:Connect(cancel)
+
+		function element:Click() pcall(func) end
+		return element
+	end
+
+	-- start recording once the window has been built ----------------------------
+	local origCreateWindow = Aether.CreateWindow
+	function Aether:CreateWindow(info, ...)
+		local window = origCreateWindow(self, info, ...)
+
+		self:Connect(UserInputService.InputBegan, function(input)
+			if input.KeyCode == Enum.KeyCode.Z and UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+				and self.Visible and not UserInputService:GetFocusedTextBox() then
+				self:Undo()
+			end
+		end)
+
+		task.delay(1.5, function()
+			while not Aether.Unloaded do
+				local ok, err = pcall(record)
+				if not ok then
+					warn("[Aether] undo: " .. tostring(err))
+					break
+				end
+				task.wait(0.3)
+			end
+		end)
+		return window
+	end
+end, function(e)
+	warn("[Aether] patch 3 failed: " .. tostring(e))
+end);
+
+-- ---------------------------------------------------------------------
+-- SECTION 10 - FINALIZE
+-- ---------------------------------------------------------------------
   
   return Lib
+
+
