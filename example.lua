@@ -194,7 +194,7 @@ Sharing:AddParagraph("Quick Buttons", "Right-click or long-press a toggle to pin
 
 --// COMPONENT SHOWCASE
 
-local Showcase = Window:AddTab("Showcase", "layout")
+local Showcase = Window:AddTab("Showcase", "camera")
 local Components = Showcase:AddLeftGroupbox("Components", { Icon = "component" })
 
 local ShowcaseToggle = Components:AddToggle("ShowcaseToggle", { Text = "Toggle Example", Default = true })
