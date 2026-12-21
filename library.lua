@@ -1,14 +1,4 @@
--- =====================================================================
--- Aether UI - consolidated single file
--- Base 4.0 + patches 4.1 .. 9.1 merged per the consolidation plan:
---   * one definition per live wrapper stage (STAGE table), no P save/wrap lines
---   * dead earlier copies removed (later full replacements never chained)
---   * spring / ripple / tab-slide engines removed (off since 4.4/4.6), stubs kept
---   * create-then-hidden UI removed natively (Touch, Motion, Chat, Chat name
---     style, Chat look groupboxes; Roomy rows / Share my game rows) with the
---     data loads they carried kept so every saved json still loads
---   * saved-file formats, worker endpoints and the public API are unchanged
--- =====================================================================
+
 
 -- ---------------------------------------------------------------------
 -- SECTION 1 - SERVICES, HELPERS, UTIL & THEME
